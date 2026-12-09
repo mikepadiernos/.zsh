@@ -23,6 +23,8 @@ fi
 
 if [[ -n "$_brew_bin" ]]; then
   zsh_startup_log "\e[30;42m HOMEBREW [$_brew_platform] \e[0m" "\e[32minstalled\e[0m"
+  # source_cached_init resolves the command via PATH, so brew must be on PATH before shellenv runs.
+  path=("${_brew_bin:h}" $path)
   source_cached_init brew shellenv
 
   if [[ "$_brew_platform" == "Linux" ]]; then
