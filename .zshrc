@@ -15,6 +15,9 @@ case "${EUID:-$(id -u 2>/dev/null)}:${ZSH_STARTUP_QUIET:-false}" in
 		;;
 esac
 
+# Clone plugins listed in plugins/git_repos.txt when missing (fresh checkouts)
+export ZSH_PLUGIN_AUTO_INSTALL_REPOS="${ZSH_PLUGIN_AUTO_INSTALL_REPOS:-true}"
+
 # Optional portability overrides (uncomment and edit per machine/user)
 # export ZSH_RUNTIME_USER="your-username"
 # export ZSH_SUDO_PASS_ENTRY="local/sudo/your-username"
