@@ -10,15 +10,14 @@ The prompt system defines the terminal status line used throughout the shell. It
 - showing git branch and repo context
 - styling exit status and job state
 - supporting prompt colors and glyph configuration
-- enabling async git updates and magic-enter actions
+- running magic-enter actions on an empty Enter
 
 ## Main settings
 
 The prompt is configured with several environment variables and defaults:
 
-- `ZSH_PROMPT_LAYOUT` — prompt layout mode, default `singleline_verbose`
-- `ZSH_PROMPT_RELATIVE_PATH` — path rendering mode, default `adaptive`
-- `ZSH_PROMPT_CURSOR` — cursor style, default `terminal`
+- `ZSH_PROMPT_LAYOUT` — `singleline_verbose` (default), `multiline`, `pure`, `pure_verbose` or `half_pure`
+- `ZSH_PROMPT_CURSOR` — `terminal` (default, leave cursor alone), `block`, `beam` or `underline`
 - `ZSH_PROMPT_GLYPH_MODE` — `unicode` or `ascii`
 - `ZSH_PROMPT_SYMBOL` / `ZSH_PROMPT_ARROW_SYMBOL` — override glyphs directly
 - `ZSH_PROMPT_SYMBOL_ASCII` / `ZSH_PROMPT_SYMBOL_UNICODE`
@@ -26,7 +25,6 @@ The prompt is configured with several environment variables and defaults:
 - `ZSH_PROMPT_DISABLE_RETURN_CODE` — disables exit-code display when set to true
 - `ZSH_PROMPT_ENABLE_STATUS_STYLING` — toggles status styling
 - `ZSH_PROMPT_USE_THEME_COLORS` — use theme colors if available
-- `ZSH_PROMPT_ASYNC_GIT` — enable async git rendering when true
 - `ZSH_PROMPT_MAGIC_ENTER_PRETTY` — enable magic-enter helper behavior
 - `ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS` — rate-limit empty-enter actions
 - `ZSH_PROMPT_LEFT_PREFIX` / `ZSH_PROMPT_RIGHT_PREFIX`
@@ -58,7 +56,6 @@ exec zsh
 Useful adjustments:
 
 ```bash
-export ZSH_PROMPT_ASYNC_GIT=false
 export ZSH_PROMPT_MAGIC_ENTER_PRETTY=false
 export ZSH_PROMPT_LEFT_PREFIX='dev'
 ```
@@ -74,7 +71,7 @@ env | grep '^ZSH_PROMPT'
 ### 2. Switch to a different layout
 
 ```bash
-export ZSH_PROMPT_LAYOUT=singleline
+export ZSH_PROMPT_LAYOUT=multiline   # or pure, pure_verbose, half_pure
 exec zsh
 ```
 
@@ -85,11 +82,12 @@ export ZSH_PROMPT_GLYPH_MODE=ascii
 exec zsh
 ```
 
-### 4. Disable async git prompts when needed
+### 4. Hide git info in a large repo
+
+The prompt runs two git commands per prompt inside a repository (`rev-parse` and one `status --porcelain=v2`). To hide git info for one repo:
 
 ```bash
-export ZSH_PROMPT_ASYNC_GIT=false
-exec zsh
+git config oh-my-zsh.hide-status 1
 ```
 
 ### 5. Override the prompt glyphs manually

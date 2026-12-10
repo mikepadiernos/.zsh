@@ -26,6 +26,7 @@ This is the main documentation hub for the shell runtime. It is organized around
 
 - [02-configs](02-configs) — shell config fragments and runtime helper configuration
 - [02-configs/zsh_health.md](02-configs/zsh_health.md) — project and environment health report
+- [02-configs/zsh_sudo.md](02-configs/zsh_sudo.md) — pass-backed sudo for interactive use and `tools --update`
 - [02-configs/zsh_history.md](02-configs/zsh_history.md) — history behavior and shell recall configuration
 - [02-configs/zsh_prompt.md](02-configs/zsh_prompt.md) — prompt layout, glyphs, and shell UX
 - [02-configs/zsh_setup.md](02-configs/zsh_setup.md) — bootstrap, setup, and repo initialization helpers

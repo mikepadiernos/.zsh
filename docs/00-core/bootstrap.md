@@ -34,10 +34,9 @@ The shell loads config files from [configs/.zsh_load_configs](../../configs/.zsh
 - `.zsh_themes`
 - `.zsh_plugins`
 - `.zsh_bindkeys`
+- `.zsh_sudo`
 - `.zsh_aliases`
-- `.zsh_atuin`
 - `.zsh_history`
-- `.zsh_go`
 - `.zsh_completions`
 - `.zsh_prompt`
 - `.zsh_health`
@@ -48,6 +47,7 @@ The shell then loads modules from [configs/.zsh_load_modules](../../configs/.zsh
 
 - `.zsh_wsl`
 - `.zsh_homebrew`
+- `.zsh_go`
 - `.zsh_gpg`
 - `.zsh_drush`
 - `.zsh_composer`
@@ -60,9 +60,20 @@ The shell then loads modules from [configs/.zsh_load_modules](../../configs/.zsh
 - `.zsh_nextcloud`
 - `.zsh_nocsd`
 - `.zsh_nvidia`
+- `.zsh_openaudible`
+- `.zsh_atuin`
 - `.zsh_mise`
 
 The module ordering is not accidental: `mise` is placed last so its shims and PATH entries can override older toolchain installs in a consistent way.
+
+After the modules, the bootstrap:
+
+1. registers tool completions (`zsh_completions_register_tools`) — this has to happen after `mise` activates, because most of those CLIs are mise-managed and are not on `PATH` earlier
+2. loads the cached shell integrations: `fzf`, Atuin, `zoxide`, `direnv`
+
+Profile startup with `ZSH_STARTUP_PROFILE=1 zsh -i -c exit` (rows per file, plugin and init script).
+
+Note: on Arch-based systems with `grml-zsh-config`, `/etc/zsh/zshrc` runs before `~/.zshrc`; it runs its own `compinit` and sets options such as `EXTENDED_GLOB`.
 
 ## Concepts
 

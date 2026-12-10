@@ -14,6 +14,7 @@ The loader builds an array named `zsh_module_files` and then sources each file i
 zsh_module_files=(
   "${ZSH_MODULES}/.zsh_wsl"
   "${ZSH_MODULES}/.zsh_homebrew"
+  "${ZSH_MODULES}/.zsh_go"
   "${ZSH_MODULES}/.zsh_gpg"
   "${ZSH_MODULES}/.zsh_drush"
   "${ZSH_MODULES}/.zsh_composer"
@@ -26,6 +27,8 @@ zsh_module_files=(
   "${ZSH_MODULES}/.zsh_nextcloud"
   "${ZSH_MODULES}/.zsh_nocsd"
   "${ZSH_MODULES}/.zsh_nvidia"
+  "${ZSH_MODULES}/.zsh_openaudible"
+  "${ZSH_MODULES}/.zsh_atuin"
   "${ZSH_MODULES}/.zsh_mise"
 )
 ```

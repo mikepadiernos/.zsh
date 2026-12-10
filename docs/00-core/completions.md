@@ -46,11 +46,12 @@ The runtime loads many completions lazily. Examples include:
 - `gh`
 - `argocd`
 - `az`
-- `direnv`
 - `lazygit`
 - `rclone`
 
 This keeps the startup fast and avoids forcing every command into memory just to provide completion support.
+
+These tool completions are registered by `zsh_completions_register_tools`, which the bootstrap calls *after* the modules load. Most of these CLIs are installed through `mise`, so they are not on `PATH` until `.zsh_mise` has run. (`direnv` is a shell hook, not a completion; it is loaded with the other shell integrations in `.zsh_bootstrap`.)
 
 ## Custom completions
 
