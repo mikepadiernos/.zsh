@@ -1,4 +1,6 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# HEALTH — `zsh_health`: project/system report for the current directory
+# (system, docker, and ddev/drupal sections when detected).
 
 _zsh_health_print_section() {
 	local title="$1"
@@ -45,7 +47,7 @@ _zsh_health_detect_project() {
 	fi
 
 	if [[ -f composer.json ]]; then
-		composer_text="$(cat composer.json 2>/dev/null)"
+		composer_text="$(<composer.json)"
 		if [[ "$composer_text" == *"drupal"* ]]; then
 			has_drupal=1
 		fi
@@ -65,7 +67,7 @@ _zsh_health_detect_project() {
 	fi
 
 	if [[ -f package.json ]]; then
-		package_text="$(cat package.json 2>/dev/null)"
+		package_text="$(<package.json)"
 		if [[ "$package_text" == *'"next"'* ]]; then
 			has_nextjs=1
 		fi
@@ -125,9 +127,8 @@ _zsh_health_detect_project() {
 		project_type="git project"
 	fi
 
-	printf '%s\n' "$project_type"
-	printf '%s\n' "$has_ddev"
-	printf '%s\n' "$has_drupal"
+	# reply=( <type> <has_ddev> <has_drupal> )
+	reply=( "$project_type" "$has_ddev" "$has_drupal" )
 }
 
 _zsh_health_system_context() {
@@ -135,11 +136,11 @@ _zsh_health_system_context() {
 	local wsl_flag=""
 	local vps_flag=""
 
-	if [[ -n "${WSL_DISTRO_NAME:-}" || -f /proc/version && $(cat /proc/version 2>/dev/null) == *Microsoft* ]]; then
+	if [[ -n "${WSL_DISTRO_NAME:-}" ]] || { [[ -r /proc/version ]] && [[ "${$(</proc/version):l}" == *microsoft* ]]; }; then
 		env_mode="WSL"
 	fi
 
-	if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_TTY:-}" || -f /run/systemd/system ]] && [[ "$env_mode" != "WSL" ]]; then
+	if [[ -n "${SSH_CONNECTION:-}" || -n "${SSH_TTY:-}" ]] && [[ "$env_mode" != "WSL" ]]; then
 		env_mode="VPS"
 	fi
 
@@ -166,9 +167,7 @@ _zsh_health_system() {
 	local os_rel="$(uname -r 2>/dev/null || echo unknown)"
 	local arch="$(uname -m 2>/dev/null || echo unknown)"
 	local uptime_line="unknown"
-	local project_type="$( _zsh_health_detect_project | head -n 1 )"
-	local has_ddev="$( _zsh_health_detect_project | sed -n '2p' )"
-	local has_drupal="$( _zsh_health_detect_project | sed -n '3p' )"
+	local project_type="${1:-unknown}"
 
 	if command -v df >/dev/null 2>&1; then
 		disk_line="$(df -h . 2>/dev/null | awk 'NR==2 {print $3 "/" $2 " used, " $4 " avail"}')"
@@ -214,15 +213,15 @@ _zsh_health_docker() {
 }
 
 _zsh_health_ddev() {
-	local ddev_status=1
 	local ddev_config=""
+	local ddev_output=""
 
 	if ! command -v ddev >/dev/null 2>&1; then
 		_zsh_health_status_line "DDEV" "not installed"
 		return 1
 	fi
 
-	for ddev_config in .ddev/config.yaml .ddev/config.yml .ddev/config.yaml; do
+	for ddev_config in .ddev/config.yaml .ddev/config.yml; do
 		[[ -f "$ddev_config" ]] && break
 	done
 
@@ -231,25 +230,24 @@ _zsh_health_ddev() {
 		return 1
 	fi
 
-	if ddev status >/tmp/zsh_health_ddev_status 2>&1; then
+	if ddev_output="$(ddev status 2>&1)"; then
 		_zsh_health_status_line "DDEV" "healthy"
 		printf '    status:\n'
-		sed -n '1,8p' /tmp/zsh_health_ddev_status
-		ddev_status=0
-	else
-		_zsh_health_status_line "DDEV" "unhealthy or not running"
-		printf '    status:\n'
-		sed -n '1,8p' /tmp/zsh_health_ddev_status 2>/dev/null || true
-		return 1
+		print -rl -- "${(@)${(@f)ddev_output}[1,8]}"
+		return 0
 	fi
 
-	return "$ddev_status"
+	_zsh_health_status_line "DDEV" "unhealthy or not running"
+	printf '    status:\n'
+	print -rl -- "${(@)${(@f)ddev_output}[1,8]}"
+	return 1
 }
 
 _zsh_health_drupal() {
 	local drupal_dir=0
 	local drush_state="not available"
 	local drupal_config=""
+	local drush_output=""
 
 	for drupal_config in web/sites/default/settings.php sites/default/settings.php; do
 		[[ -f "$drupal_config" ]] && drupal_dir=1
@@ -279,9 +277,9 @@ _zsh_health_drupal() {
 	fi
 
 	if command -v ddev >/dev/null 2>&1 && [[ -f .ddev/config.yaml ]]; then
-		if ddev drush status --fields=bootstrap,db-status,db-driver,uri >/tmp/zsh_health_drush_status 2>&1; then
+		if drush_output="$(ddev drush status --fields=bootstrap,db-status,db-driver,uri 2>&1)"; then
 			_zsh_health_status_line "Drush via ddev" "healthy"
-			sed -n '1,6p' /tmp/zsh_health_drush_status
+			print -rl -- "${(@)${(@f)drush_output}[1,6]}"
 			return 0
 		fi
 		_zsh_health_status_line "Drush via ddev" "unavailable"
@@ -298,10 +296,7 @@ zsh_health() {
 	local has_ddev=0
 	local has_drupal=0
 	local project_detected=""
-
-	project_detected="$( _zsh_health_detect_project | head -n 1 )"
-	has_ddev="$( _zsh_health_detect_project | sed -n '2p' )"
-	has_drupal="$( _zsh_health_detect_project | sed -n '3p' )"
+	local -a reply
 
 	case "$arg" in
 		--help|-h)
@@ -325,10 +320,13 @@ EOF
 			;;
 	esac
 
+	_zsh_health_detect_project
+	project_detected="${reply[1]}" has_ddev="${reply[2]}" has_drupal="${reply[3]}"
+
 	clear 2>/dev/null || printf '\033[H\033[2J\033[3J\033[0m'
 	printf '\n\033[1;35mProject health report\033[0m\n\n'
 	_zsh_health_print_section "System"
-	_zsh_health_system
+	_zsh_health_system "$project_detected"
 
 	_zsh_health_print_section "Docker"
 	_zsh_health_docker || exit_code=1
@@ -349,3 +347,5 @@ EOF
 }
 
 alias zsh-health='zsh_health'
+
+# END HEALTH
