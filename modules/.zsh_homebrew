@@ -40,21 +40,8 @@ if [[ -n "$_brew_bin" ]]; then
   elif command -v mysql >/dev/null 2>&1 || [[ -d "$($_brew_bin --prefix mysql-client 2>/dev/null)" ]]; then
     export PATH="$($_brew_bin --prefix mysql-client 2>/dev/null)/bin:$PATH"
   fi
-
-  # Apply tap-trust bypass only for force-bottle upgrades.
-  brew() {
-    if [[ "$1" == "upgrade" ]]; then
-      local _arg
-      for _arg in "$@"; do
-        if [[ "$_arg" == "--force-bottle" ]]; then
-          HOMEBREW_NO_REQUIRE_TAP_TRUST=1 command brew "$@"
-          return $?
-        fi
-      done
-    fi
-
-    command brew "$@"
-  }
+  # Non-official tap formulae must be trusted explicitly: `brew trust --formula <tap>/<formula>`.
+  # (HOMEBREW_NO_REQUIRE_TAP_TRUST is deprecated.)
 else
   :
 fi
