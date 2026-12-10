@@ -954,29 +954,38 @@ EOF
 	if (( run_brew )); then
 		local -a bottled_formulae=()
 		local -a non_bottled_formulae=()
+		local -a outdated_formulae=()
 		local brew_formula
-		local brew_info_json
-		local brew_has_bottle=0
+		local brew_has_bottle
+		local brew_on_linux=false
+
+		[[ "$OSTYPE" == linux* ]] && brew_on_linux=true
 
 		if command -v brew >/dev/null 2>&1; then
-			for brew_formula in $(brew list --formula); do
-				brew_info_json="$(brew info --json=v2 "$brew_formula" 2>/dev/null)"
-				brew_has_bottle=0
+			# Only pass outdated formulae; passing everything floods "already installed" warnings.
+			outdated_formulae=( ${(f)"$(brew outdated --formula --quiet 2>/dev/null)"} )
 
-				if command -v jq >/dev/null 2>&1; then
-					if printf '%s\n' "$brew_info_json" | jq -e '.formulae[0].bottle.stable.files | type == "object" and (keys | length) > 0' >/dev/null 2>&1; then
-						brew_has_bottle=1
+			if (( ${#outdated_formulae[@]} > 0 )) && command -v jq >/dev/null 2>&1; then
+				while IFS=$'\t' read -r brew_formula brew_has_bottle; do
+					[[ -n "$brew_formula" ]] || continue
+					if [[ "$brew_has_bottle" == skip ]]; then
+						echo "tools: skipping brew formula $brew_formula (requires macOS)"
+					elif [[ "$brew_has_bottle" == true ]]; then
+						bottled_formulae+=("$brew_formula")
+					else
+						non_bottled_formulae+=("$brew_formula")
 					fi
-				elif [[ "$brew_info_json" == *'"bottle"'* && "$brew_info_json" != *'"files":{}'* ]]; then
-					brew_has_bottle=1
-				fi
-
-				if (( brew_has_bottle )); then
-					bottled_formulae+=("$brew_formula")
-				else
-					non_bottled_formulae+=("$brew_formula")
-				fi
-			done
+				done < <(
+					brew info --json=v2 "${outdated_formulae[@]}" 2>/dev/null |
+						jq -r --argjson linux "$brew_on_linux" '
+							.formulae[]
+							| if $linux and ([.requirements[]?.name] | index("macos")) then [.full_name, "skip"]
+							  else [.full_name, ((.bottle.stable.files // {}) | length > 0 | tostring)] end
+							| @tsv'
+				)
+			elif (( ${#outdated_formulae[@]} > 0 )); then
+				non_bottled_formulae=( "${outdated_formulae[@]}" )
+			fi
 
 			if (( dry_run )); then
 				if (( ${#bottled_formulae[@]} > 0 )); then
@@ -986,7 +995,7 @@ EOF
 					echo "[dry-run] HOMEBREW_NO_ASK=1 brew upgrade --force --yes ${non_bottled_formulae[*]}"
 				fi
 				if (( ${#bottled_formulae[@]} == 0 && ${#non_bottled_formulae[@]} == 0 )); then
-					echo "[dry-run] brew list --formula (no formulae found)"
+					echo "[dry-run] brew: no outdated formulae"
 				fi
 			else
 				if (( ${#bottled_formulae[@]} > 0 )); then
