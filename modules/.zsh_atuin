@@ -1,4 +1,6 @@
 #!/usr/bin/env zsh
+# ATUIN — shell init (zsh_atuin_init_shell, called from .zsh_bootstrap) plus the
+# setup flow behind scripts/setup-atuin.sh.
 
 typeset -g ZSH_ATUIN_FILES_DIR="${ZSH_ATUIN_FILES_DIR:-${FILES:-$HOME/.files}/.atuin}"
 typeset -g ZSH_ATUIN_DATA_DIR="${ZSH_ATUIN_DATA_DIR:-${ZSH_ATUIN_FILES_DIR}/data}"
@@ -9,27 +11,9 @@ zsh_atuin_is_available() {
 	command -v atuin >/dev/null 2>&1 && command atuin --version >/dev/null 2>&1
 }
 
+# History file to import into Atuin: the shell's $HISTFILE (see configs/.zsh_history).
 zsh_atuin_default_history_file() {
-	if [[ -f "$HOME/.zsh_history" ]]; then
-		print -r -- "$HOME/.zsh_history"
-		return 0
-	fi
-
-	if [[ -f "$HOME/.temp/zsh/zsh_history" ]]; then
-		print -r -- "$HOME/.temp/zsh/zsh_history"
-		return 0
-	fi
-
-	print -r -- "$HOME/.zsh_history"
-}
-
-zsh_atuin_configure_history() {
-	if zsh_atuin_is_available; then
-		HISTFILE="$HOME/.zsh_history"
-		return 0
-	fi
-
-	return 1
+	print -r -- "${HISTFILE:-$HOME/.temp/zsh/zsh_history}"
 }
 
 zsh_atuin_init_shell() {
