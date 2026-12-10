@@ -1,19 +1,24 @@
-#!/bin/zsh
-## ZSH_PLUGINS
-## ---
-
-source_if_exists() {
-	local file="$1"
-	[[ -f "$file" ]] && source "$file"
-}
+# shellcheck shell=bash disable=SC1090,SC1091
+# PLUGINS
+#
+# Loads plugins from $ZSH_PLUGINS/<name> (repos listed in plugins/git_repos.txt).
+# Manage the repos with `zsh_plugins --install|--update|--check-forks` (configs/.zsh_tools).
+#
+# Env toggles (all opt-in; startup stays quiet and offline by default):
+#   ZSH_PLUGIN_AUTO_INSTALL_REPOS=true          clone missing plugin repos at startup
+#   ZSH_PLUGIN_AUTO_INSTALL_DEPENDENCIES=true   install missing plugin CLIs (mise first, then brew/system)
+#   ZSH_ROOT_LOAD_ALL_PLUGINS=true              load the full plugin set in root shells
+#   ZSH_FORCE_ROOT_MODE=true                    treat this shell as root (testing)
 
 typeset -g ZSH_PLUGIN_AUTO_INSTALL_DEPENDENCIES="${ZSH_PLUGIN_AUTO_INSTALL_DEPENDENCIES:-false}"
 typeset -g ZSH_PLUGIN_AUTO_INSTALL_REPOS="${ZSH_PLUGIN_AUTO_INSTALL_REPOS:-false}"
 
+# Completion dump location. Must be set before zsh-autocompletion loads: that
+# plugin owns the final compinit and reads these (see configs/.zsh_completions).
 if [[ -o interactive ]]; then
     export ZSH_DISABLE_COMPFIX="${ZSH_DISABLE_COMPFIX:-true}"
     export ZSH_COMPDUMP="${ZSH_COMPDUMP:-${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompdump-${ZSH_VERSION}}"
-    mkdir -p "${ZSH_COMPDUMP:h}" 2>/dev/null || true
+    [[ -d "${ZSH_COMPDUMP:h}" ]] || mkdir -p "${ZSH_COMPDUMP:h}" 2>/dev/null
     zstyle '*:compinit' arguments -i -u -d "$ZSH_COMPDUMP"
 fi
 
@@ -35,7 +40,7 @@ _zsh_plugin_repo_url_from_manifest() {
     [[ -r "$repos_file" ]] || return 1
 
     while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line%%#*}"
+        line="${line%%\#*}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -n "$line" ]] || continue
@@ -52,52 +57,24 @@ _zsh_plugin_repo_url_from_manifest() {
     return 1
 }
 
+# Resolve a plugin's entry file into $REPLY (<name>.plugin.zsh, else the first
+# *.plugin.zsh in its directory). Returns 1 when none exists.
 _zsh_plugin_entry_file() {
     local plugin="$1"
     local plugin_dir="$ZSH_PLUGINS/$plugin"
-    local plugin_file="$plugin_dir/$plugin.plugin.zsh"
     local -a candidates=( )
 
-    if [[ -f "$plugin_file" ]]; then
-        print -r -- "$plugin_file"
-        return 0
-    fi
+    REPLY="$plugin_dir/$plugin.plugin.zsh"
+    [[ -f "$REPLY" ]] && return 0
 
     candidates=( "$plugin_dir"/*.plugin.zsh(N) )
-    (( ${#candidates[@]} )) || return 1
-    print -r -- "${candidates[1]}"
-    return 0
+    REPLY="${candidates[1]:-}"
+    [[ -n "$REPLY" ]]
 }
 
+# Map a command name to its package name (identical for every current dependency).
 _zsh_dependency_package_name() {
-    local command_name="$1"
-
-    case "$command_name" in
-        git)
-            print -r -- git
-            ;;
-        fzf)
-            print -r -- fzf
-            ;;
-        eza)
-            print -r -- eza
-            ;;
-        delta)
-            print -r -- delta
-            ;;
-        mise)
-            print -r -- mise
-            ;;
-        docker)
-            print -r -- docker
-            ;;
-        docker-compose)
-            print -r -- docker-compose
-            ;;
-        *)
-            print -r -- "$command_name"
-            ;;
-    esac
+    print -r -- "$1"
 }
 
 _zsh_mise_has_matching_package() {
@@ -247,16 +224,15 @@ _zsh_ensure_plugin_dependencies() {
     local plugin="$1"
     local dependency=""
     local -a dependencies=( )
-    local auto_install_enabled=false
+
+    # Missing dependencies are only acted on when auto-install is enabled.
+    zsh_startup_is_truthy "$ZSH_PLUGIN_AUTO_INSTALL_DEPENDENCIES" || return 0
 
     dependencies=( ${(@f)$(_zsh_plugin_dependencies "$plugin")} )
     (( ${#dependencies[@]} )) || return 0
 
-    zsh_startup_is_truthy "$ZSH_PLUGIN_AUTO_INSTALL_DEPENDENCIES" && auto_install_enabled=true
-
     for dependency in "${dependencies[@]}"; do
         if ! command -v "$dependency" >/dev/null 2>&1; then
-            [[ "$auto_install_enabled" == true ]] || continue
             echo "zsh_plugins: installing missing dependency '$dependency' for $plugin"
             _zsh_install_missing_command "$dependency" || {
                 echo "zsh_plugins: dependency install failed for $plugin: $dependency"
@@ -271,10 +247,9 @@ _zsh_ensure_plugin_dependencies() {
 _zsh_install_plugin_if_missing() {
     local plugin="$1"
     local plugin_dir="$ZSH_PLUGINS/$plugin"
-    local plugin_file=""
     local repo_url=""
 
-    plugin_file="$(_zsh_plugin_entry_file "$plugin")" && return 0
+    _zsh_plugin_entry_file "$plugin" && return 0
     command -v git >/dev/null 2>&1 || return 1
 
     repo_url="$(_zsh_plugin_repo_url_from_manifest "$plugin")" || return 1
@@ -283,8 +258,7 @@ _zsh_install_plugin_if_missing() {
     echo "zsh_plugins: installing missing plugin: $plugin"
     command git clone "$repo_url" "$plugin_dir" >/dev/null 2>&1 || return 1
 
-    plugin_file="$(_zsh_plugin_entry_file "$plugin")" || return 1
-    [[ -f "$plugin_file" ]]
+    _zsh_plugin_entry_file "$plugin"
 }
 
 _zsh_prepare_abbr_dependency() {
@@ -310,24 +284,21 @@ _zsh_prepare_abbr_dependency() {
 source_plugin() {
     local plugin="$1"
     local plugin_file=""
-    local auto_install_repos=false
 
     # Root shells on VPS are kept minimal to avoid plugin side effects/noise.
     if _zsh_is_root_shell && [[ "${ZSH_ROOT_LOAD_ALL_PLUGINS:-false}" != "true" ]]; then
         case "$plugin" in
             zsh-autocompletion|zsh-drupal|zsh-fzf-git-branches|zsh-fzf-plugin|zsh-fzf-tab|zsh-magic-dashboard|zsh-you-should-use)
-    			return 0
-    			;;
-    	esac
+                return 0
+                ;;
+        esac
     fi
 
-    plugin_file="$(_zsh_plugin_entry_file "$plugin")" || true
-    if [[ -z "$plugin_file" ]]; then
-        zsh_startup_is_truthy "$ZSH_PLUGIN_AUTO_INSTALL_REPOS" && auto_install_repos=true
-        [[ "$auto_install_repos" == true ]] || return 0
+    if ! _zsh_plugin_entry_file "$plugin"; then
+        zsh_startup_is_truthy "$ZSH_PLUGIN_AUTO_INSTALL_REPOS" || return 0
         _zsh_install_plugin_if_missing "$plugin" || return 0
-        plugin_file="$(_zsh_plugin_entry_file "$plugin")" || return 0
-	fi
+    fi
+    plugin_file="$REPLY"
 
     _zsh_ensure_plugin_dependencies "$plugin" || return 0
 
@@ -338,32 +309,24 @@ source_plugin() {
     source_if_exists "$plugin_file"
 }
 
-# composer
-# ddev
-# gh
-# git
-# lando-alias-zsh
-# zeza
-# zsh-alias-finder
+# Load order matters: zsh-job-queue before zsh-abbr (dependency).
+source_plugin "zsh-job-queue"
+source_plugin "zsh-abbr"
+source_plugin "zsh-autocompletion"
+source_plugin "zsh-autosuggestions"
+source_plugin "zsh-colors"
+source_plugin "zsh-completions"
+source_plugin "zsh-doas-zsh-plugin"
+# source_plugin "zsh-docker-helpers"   # moved to modules/.zsh_docker
+source_plugin "zsh-drupal"
+source_plugin "zsh-eza"
+source_plugin "zsh-F-Sy-H"
+source_plugin "zsh-figures"
+source_plugin "zsh-fzf-git-branches"
+source_plugin "zsh-fzf-plugin"
+source_plugin "zsh-fzf-tab"
+source_plugin "zsh-magic-dashboard"
+source_plugin "zsh-ssh"
+source_plugin "zsh-you-should-use"
 
-source_plugin "zsh-job-queue"                                                                     # zsh-job-queue
-source_plugin "zsh-abbr"                                                                          # zsh-abbr
-source_plugin "zsh-autocompletion"                                                                # zsh-autocompletion
-source_plugin "zsh-autosuggestions"                                                               # zsh-autosuggestions
-source_plugin "zsh-colors"                                                                        # zsh-colors
-source_plugin "zsh-completions"                                                                   # zsh-completions
-source_plugin "zsh-doas-zsh-plugin"                                                               # zsh-doas-zsh-plugin
-# source_plugin "zsh-docker-helpers"                                                              # moved to modules/.zsh_docker
-source_plugin "zsh-drupal"                                                                        # zsh-drupal
-source_plugin "zsh-eza"                                                                           # zsh-eza
-source_plugin "zsh-F-Sy-H"                                                                        # zsh-F-Sy-H
-source_plugin "zsh-figures"                                                                       # zsh-figures
-source_plugin "zsh-fzf-git-branches"                                                              # zsh-fzf-git-branches
-source_plugin "zsh-fzf-plugin"                                                                    # zsh-fzf-plugin
-source_plugin "zsh-fzf-tab"                                                                       # zsh-fzf-tab
-source_plugin "zsh-magic-dashboard"                                                               # zsh-magic-dashboard
-source_plugin "zsh-ssh"                                                                           # zsh-ssh
-source_plugin "zsh-you-should-use"                                                                # zsh-you-should-use
-
-## ---
-## END ZSH_PLUGINS
+# END PLUGINS
