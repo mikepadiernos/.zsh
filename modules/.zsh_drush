@@ -1,3 +1,7 @@
+# DRUSH — inside a DDEV project (.ddev/config.yaml), define drush shortcuts that
+# run through ddev: den (enable), dun (uninstall), dcr (cache rebuild),
+# dcri (cr+updb+cim+cr), dcrx (cr+updb+cex+cr). Removed again when you leave.
+
 function _drush_in_ddev {
   command -v ddev >/dev/null 2>&1 && [[ -f .ddev/config.yaml ]]
 }
@@ -27,3 +31,4 @@ autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _drush_chpwd
 _drush_chpwd
 
+# END DRUSH

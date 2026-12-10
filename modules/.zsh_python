@@ -1,4 +1,6 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# PYTHON — auto-activate the nearest .venv when entering a project, deactivate on
+# leaving. Toggle with `zsh_python --enable-auto-venv|--disable-auto-venv`.
 
 typeset -g ZSH_PYTHON_AUTO_VENV="${ZSH_PYTHON_AUTO_VENV:-true}"
 typeset -gi ZSH_PYTHON_STATUS_DEBOUNCE_SECONDS="${ZSH_PYTHON_STATUS_DEBOUNCE_SECONDS:-2}"

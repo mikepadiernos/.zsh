@@ -1,4 +1,6 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# GPG — set GPG_TTY and, once per agent session, preset the GPG passphrase from
+# pass via ~/.gnupg/scripts/gpg-preset-from-pass.sh (when that script exists).
 
 export GPG_TTY="${TTY:-$(tty)}"
 

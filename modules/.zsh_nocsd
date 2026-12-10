@@ -1,4 +1,7 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# GTK-NOCSD — when libgtk-nocsd is installed, LD_PRELOAD it only for commands
+# that look like GTK apps (cached per command), and alias blacklisted apps to run
+# without it (~/.config/gtk-nocsd-blacklist).
 
 typeset -g ZSH_NOCSD_LIBRARY=""
 typeset -g ZSH_NOCSD_SAVED_LD_PRELOAD=""

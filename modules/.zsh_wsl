@@ -1,5 +1,4 @@
-#!/bin/zsh
-# WSL (Windows Subsystem for Linux) integration
+# WSL — clipboard integration (copy/paste, Ctrl-V paste widget); no-op outside WSL.
 
 # Check if running in WSL
 _zsh_is_wsl() {
@@ -37,13 +36,16 @@ if _zsh_is_wsl; then
 
     # Paste Windows clipboard into zsh command line with Ctrl+V
     if [[ -o interactive ]] && [[ -n "$__ZSH_WSL_PASTE_BACKEND" ]]; then
-        wsl_clipboard_paste_widget() (
+        # Braces, not a subshell: LBUFFER changes must reach the running ZLE.
+        wsl_clipboard_paste_widget() {
             local clip
-            clip="$(paste 2>/dev/null || true)"
+            clip="$(paste 2>/dev/null)"
             LBUFFER+="$clip"
             zle redisplay
-        )
+        }
         zle -N wsl_clipboard_paste_widget
         bindkey '^V' wsl_clipboard_paste_widget
     fi
 fi
+
+# END WSL

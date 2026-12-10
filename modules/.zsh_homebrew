@@ -1,6 +1,9 @@
 # HOMEBREW
-# Set HOMEBREW_VERBOSE=1 to print startup status.
-# Homebrew is not supported as root; skip init in root shells.
+#
+# Puts brew on PATH (cached `brew shellenv`), adds keg-only mysql-client, and
+# selects a brew PHP (pin with HOMEBREW_PHP_FORMULA=php@8.4). Homebrew does not
+# support root, so root shells get a stub `brew` that explains why.
+# No `brew` subcommands run at startup except the cached shellenv.
 if (( EUID == 0 )); then
   unset _brew_bin _brew_platform
   brew() {
@@ -33,17 +36,10 @@ if [[ -n "$_brew_bin" ]]; then
 
   # mysql-client is keg-only; brew doesn't link it onto PATH by default.
   if [[ -n "$HOMEBREW_PREFIX" && -d "$HOMEBREW_PREFIX/opt/mysql-client/bin" ]]; then
-    case ":$PATH:" in
-      *":$HOMEBREW_PREFIX/opt/mysql-client/bin:"*) ;;
-      *) export PATH="$HOMEBREW_PREFIX/opt/mysql-client/bin:$PATH" ;;
-    esac
-  elif command -v mysql >/dev/null 2>&1 || [[ -d "$($_brew_bin --prefix mysql-client 2>/dev/null)" ]]; then
-    export PATH="$($_brew_bin --prefix mysql-client 2>/dev/null)/bin:$PATH"
+    path=("$HOMEBREW_PREFIX/opt/mysql-client/bin" $path)
   fi
   # Non-official tap formulae must be trusted explicitly: `brew trust --formula <tap>/<formula>`.
   # (HOMEBREW_NO_REQUIRE_TAP_TRUST is deprecated.)
-else
-  :
 fi
 
 # HOMEBREW PHP
@@ -71,45 +67,25 @@ if [ -z "$_php_formula" ] && command -v brew >/dev/null 2>&1; then
     _php_formula="php"
   elif [[ -n "$HOMEBREW_PREFIX" ]]; then
     typeset -a _php_versions
-    _php_versions=("$HOMEBREW_PREFIX"/opt/php@*(N:t))
+    _php_versions=("$HOMEBREW_PREFIX"/opt/php@*(Nn:t))   # numeric sort: [-1] is newest
     if (( ${#_php_versions[@]} > 0 )); then
       _php_formula="${_php_versions[-1]}"
     fi
-  else
-    _php_formula="$(
-      command brew list --formula 2>/dev/null |
-      awk '/^php@[0-9]+\.[0-9]+$/ { split(substr($0,5), v, "."); printf("%05d %05d %s\n", v[1], v[2], $0) }' |
-      sort |
-      tail -n 1 |
-      awk '{print $3}'
-    )"
   fi
 fi
 
 if [ -n "$_php_formula" ] && command -v brew >/dev/null 2>&1; then
-  if [[ -n "$HOMEBREW_PREFIX" && -d "$HOMEBREW_PREFIX/opt/$_php_formula" ]]; then
-    _php_prefix="$HOMEBREW_PREFIX/opt/$_php_formula"
-  else
-    _php_prefix="$(brew --prefix "$_php_formula" 2>/dev/null)"
-  fi
+  _php_prefix="${HOMEBREW_PREFIX:+$HOMEBREW_PREFIX/opt/$_php_formula}"
   if [ -n "$_php_prefix" ] && [ -d "$_php_prefix" ]; then
-    export LDFLAGS="-L$_php_prefix/lib${LDFLAGS:+ $LDFLAGS}"
-    export CPPFLAGS="-I$_php_prefix/include${CPPFLAGS:+ $CPPFLAGS}"
-
-    case ":$PATH:" in
-      *":$_php_prefix/bin:"*) ;;
-      *) export PATH="$_php_prefix/bin:$PATH" ;;
-    esac
-
-    case ":$PATH:" in
-      *":$_php_prefix/sbin:"*) ;;
-      *) export PATH="$_php_prefix/sbin:$PATH" ;;
-    esac
+    # Prepend once (re-sourcing ~/.zshrc must not stack duplicate flags).
+    [[ " $LDFLAGS " == *" -L$_php_prefix/lib "* ]] || export LDFLAGS="-L$_php_prefix/lib${LDFLAGS:+ $LDFLAGS}"
+    [[ " $CPPFLAGS " == *" -I$_php_prefix/include "* ]] || export CPPFLAGS="-I$_php_prefix/include${CPPFLAGS:+ $CPPFLAGS}"
+    path=("$_php_prefix/sbin" "$_php_prefix/bin" $path)
   fi
 fi
 fi
 
 unset _brew_bin _brew_platform
-unset _php_formula _php_prefix _php_cmd
+unset _php_formula _php_prefix _php_cmd _php_versions
 
 # END HOMEBREW

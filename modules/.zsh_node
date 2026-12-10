@@ -1,4 +1,6 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# NODE — in projects with .nvmrc/.node-version, lazily load nvm (never at
+# startup). Prints status only when ZSH_STARTUP_QUIET=false.
 
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 typeset -gi ZSH_NODE_STATUS_DEBOUNCE_SECONDS="${ZSH_NODE_STATUS_DEBOUNCE_SECONDS:-2}"

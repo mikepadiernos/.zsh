@@ -1,4 +1,7 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# TABLE — `lll` / `lstable`: table-formatted directory listing (nushell when
+# available, built-in renderer otherwise). Also installs ~/.local/bin/lll so
+# non-interactive callers get the same command.
 
 typeset -g ZSH_NU_TABLE_USE_ALL="${ZSH_NU_TABLE_USE_ALL:-true}"
 typeset -g ZSH_NU_TABLE_STYLE="${ZSH_NU_TABLE_STYLE:-encoded}"
@@ -9,11 +12,10 @@ _zsh_table_ensure_lll() {
 	local lll_dir="${HOME}/.local/bin"
 	local existing_lll=""
 
-	if command -v lll >/dev/null 2>&1; then
-		existing_lll="$(command -v lll)"
-		if [[ "$existing_lll" == "$lll_path" ]] && grep -q 'source.*\.zsh_table\|nls_table' "$lll_path" 2>/dev/null; then
-			return 0
-		fi
+	# whence -p ignores the lll() function below, so re-sourcing doesn't rewrite the file.
+	existing_lll="$(whence -p lll 2>/dev/null)"
+	if [[ "$existing_lll" == "$lll_path" ]] && grep -q 'source.*\.zsh_table\|nls_table' "$lll_path" 2>/dev/null; then
+		return 0
 	fi
 
 	mkdir -p "$lll_dir" 2>/dev/null || return 0
@@ -84,7 +86,7 @@ _lll_format_epoch() {
 }
 
 _lll_stat_size_epoch() {
-	local path="$1"
+	local target_path="$1"
 	local stat_bin=""
 
 	if [[ -x "/usr/bin/stat" ]]; then
@@ -96,15 +98,15 @@ _lll_stat_size_epoch() {
 	fi
 
 	if "$stat_bin" --version >/dev/null 2>&1; then
-		"$stat_bin" -c '%s|%Y' -- "$path" 2>/dev/null
+		"$stat_bin" -c '%s|%Y' -- "$target_path" 2>/dev/null
 		return $?
 	fi
 
-	"$stat_bin" -f '%z|%m' -- "$path" 2>/dev/null
+	"$stat_bin" -f '%z|%m' -- "$target_path" 2>/dev/null
 }
 
 _lll_stat_mode_owner_group() {
-	local path="$1"
+	local target_path="$1"
 	local stat_bin=""
 	local permissions="-"
 	local owner="-"
@@ -120,13 +122,13 @@ _lll_stat_mode_owner_group() {
 	fi
 
 	if "$stat_bin" --version >/dev/null 2>&1; then
-		permissions="$($stat_bin -c '%A' -- "$path" 2>/dev/null)"
-		owner="$($stat_bin -c '%U' -- "$path" 2>/dev/null)"
-		group="$($stat_bin -c '%G' -- "$path" 2>/dev/null)"
+		permissions="$($stat_bin -c '%A' -- "$target_path" 2>/dev/null)"
+		owner="$($stat_bin -c '%U' -- "$target_path" 2>/dev/null)"
+		group="$($stat_bin -c '%G' -- "$target_path" 2>/dev/null)"
 	else
-		permissions="$($stat_bin -f '%p' -- "$path" 2>/dev/null)"
-		owner="$($stat_bin -f '%Su' -- "$path" 2>/dev/null)"
-		group="$($stat_bin -f '%Sg' -- "$path" 2>/dev/null)"
+		permissions="$($stat_bin -f '%p' -- "$target_path" 2>/dev/null)"
+		owner="$($stat_bin -f '%Su' -- "$target_path" 2>/dev/null)"
+		group="$($stat_bin -f '%Sg' -- "$target_path" 2>/dev/null)"
 	fi
 
 	permissions="${permissions:--}"
@@ -341,19 +343,19 @@ _lll_target_has_symlink() {
 }
 
 _lll_type_for_path() {
-	local path="$1"
+	local target_path="$1"
 
-	if [[ -L "$path" ]]; then
+	if [[ -L "$target_path" ]]; then
 		print -r -- "link"
 		return 0
 	fi
 
-	if [[ -d "$path" ]]; then
+	if [[ -d "$target_path" ]]; then
 		print -r -- "dir"
 		return 0
 	fi
 
-	if [[ -f "$path" ]]; then
+	if [[ -f "$target_path" ]]; then
 		print -r -- "file"
 		return 0
 	fi
@@ -838,3 +840,5 @@ nls_table() {
 }
 
 alias lstable='lll'
+
+# END TABLE
