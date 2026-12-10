@@ -4,13 +4,12 @@ This document covers the GitHub CLI setup in [modules/.zsh_gh](../../modules/.zs
 
 ## Purpose
 
-The GitHub CLI module ensures `gh` is available when the current project is a git repository and can install it via `mise` when the environment allows it. It also registers the completion logic for the shell.
+The GitHub CLI module ensures `gh` is available when the current project is a git repository and can install it via `mise` when the environment allows it. Completion for `gh` is registered lazily by `configs/.zsh_completions` (generated from `gh completion -s zsh` on first Tab).
 
 ## Main behavior
 
 - detects whether the current directory is inside a Git repository
 - installs `gh` automatically via `mise` only when shell startup allows installs
-- registers completion for `gh` if the binary is available
 - stays silent when the CLI is absent and the startup policy blocks installation
 
 ## Idea behind the module

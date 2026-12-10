@@ -1,21 +1,21 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# Core configs, in load order. Each step may depend on the ones above it.
 
 zsh_config_files=(
-
-	"${ZSH_CONFIGS}/.zsh_themes"
-	"${ZSH_CONFIGS}/.zsh_plugins"
+	"${ZSH_CONFIGS}/.zsh_themes"        # theme colors (read by the prompt)
+	"${ZSH_CONFIGS}/.zsh_plugins"       # plugin loader + plugins
 	"${ZSH_CONFIGS}/.zsh_bindkeys"
+	"${ZSH_CONFIGS}/.zsh_sudo"          # pass-backed sudo (used by .zsh_tools)
 	"${ZSH_CONFIGS}/.zsh_aliases"
-	"${ZSH_MODULES}/.zsh_atuin"
 	"${ZSH_CONFIGS}/.zsh_history"
-	"${ZSH_MODULES}/.zsh_go"
-	"${ZSH_CONFIGS}/.zsh_completions"
+	"${ZSH_CONFIGS}/.zsh_completions"   # compinit + completion definitions
 	"${ZSH_CONFIGS}/.zsh_prompt"
-	"${ZSH_CONFIGS}/.zsh_health"
-	"${ZSH_CONFIGS}/.zsh_setup"
-	"${ZSH_CONFIGS}/.zsh_tools"
+	"${ZSH_CONFIGS}/.zsh_health"        # zsh_health command
+	"${ZSH_CONFIGS}/.zsh_setup"         # zsh_setup command
+	"${ZSH_CONFIGS}/.zsh_tools"         # tools, zsh_plugins, plasmoids commands
 )
 
 for zsh_config_file in "${zsh_config_files[@]}"; do
 	source_if_exists "$zsh_config_file"
 done
+unset zsh_config_file zsh_config_files

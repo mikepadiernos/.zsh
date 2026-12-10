@@ -1,10 +1,15 @@
 # COMPLETIONS
+#
+# How compinit actually runs on this machine (keep in mind before changing):
+#   1. /etc/zsh/zshrc (grml) runs a full compinit before ~/.zshrc.
+#   2. The compinit below re-runs it against $ZSH_COMPDUMP (set in .zsh_plugins)
+#      so that plugin fpath entries (zsh-completions/src) are registered.
+#   3. zsh-autocompletion replays queued compdefs on the first prompt and turns
+#      later compinit calls into no-ops.
 
 # ============================================================================
 # Completion Configuration
 # ============================================================================
-
-export ZSH_DISABLE_COMPFIX="true"
 
 fpath+=(
   "${ZSH_PLUGINS}/zsh-completions/src"
@@ -12,8 +17,8 @@ fpath+=(
 
 if [[ -o interactive ]]; then
   autoload -Uz compinit
-  export ZSH_COMPDUMP="${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompdump-${ZSH_VERSION}"
-  mkdir -p "${ZSH_COMPDUMP:h}" 2>/dev/null
+  : "${ZSH_COMPDUMP:=${XDG_CACHE_HOME:-$HOME/.cache}/zsh/zcompdump-${ZSH_VERSION}}"
+  [[ -d "${ZSH_COMPDUMP:h}" ]] || mkdir -p "${ZSH_COMPDUMP:h}" 2>/dev/null
 
   local -a _compinit_opts
   _compinit_opts=(-i -d "$ZSH_COMPDUMP")
@@ -87,80 +92,76 @@ _use_system_or_generated_completion() {
   (( $# > 0 )) && _load_zsh_completion "$cmd" "$@"
 }
 
-# COMPLETIONS: NVM
-# NVM is loaded lazily in the Node module when a project requires it.
+# COMPLETIONS: NVM — loaded with nvm itself (modules/.zsh_node, lazily).
 
-# COMPLETIONS: Docker
-_lazy_load_zsh_completion docker _docker completion zsh
+# Tool completions are registered by bootstrap *after* modules load, because
+# most of these CLIs come from mise and are not on PATH until .zsh_mise runs.
+zsh_completions_register_tools() {
+  # COMPLETIONS: Docker
+  _lazy_load_zsh_completion docker _docker completion zsh
 
-# COMPLETIONS: Docker Compose (standalone)
-_lazy_load_zsh_completion docker-compose _docker-compose completion zsh
+  # COMPLETIONS: Docker Compose (standalone)
+  _lazy_load_zsh_completion docker-compose _docker-compose completion zsh
 
-# COMPLETIONS: kubectl
-_lazy_load_zsh_completion kubectl _kubectl completion zsh
+  # COMPLETIONS: kubectl
+  _lazy_load_zsh_completion kubectl _kubectl completion zsh
 
-# COMPLETIONS: Helm
-_lazy_load_zsh_completion helm _helm completion zsh
+  # COMPLETIONS: Helm
+  _lazy_load_zsh_completion helm _helm completion zsh
 
-# COMPLETIONS: GitHub CLI
-# COMPLETIONS: ArgoCD
-_lazy_load_zsh_completion argocd _argocd completion zsh
+  # COMPLETIONS: GitHub CLI
+  _lazy_load_zsh_completion gh _gh completion -s zsh
 
-# COMPLETIONS: Azure CLI
-_lazy_load_zsh_completion az _az completion -s zsh
+  # COMPLETIONS: ArgoCD
+  _lazy_load_zsh_completion argocd _argocd completion zsh
 
-# COMPLETIONS: Direnv
-_load_zsh_completion direnv hook zsh
+  # COMPLETIONS: Azure CLI
+  _lazy_load_zsh_completion az _az completion -s zsh
 
-# COMPLETIONS: Lazygit
-_load_zsh_completion lazygit completion zsh
+  # COMPLETIONS: Lazygit
+  _lazy_load_zsh_completion lazygit _lazygit completion zsh
 
-# COMPLETIONS: Rclone
-_use_system_or_generated_completion rclone _rclone completion zsh -
+  # COMPLETIONS: Rclone
+  _use_system_or_generated_completion rclone _rclone completion zsh -
 
-# COMPLETIONS: Terraform
-if command -v terraform >/dev/null 2>&1; then
-  if ! _has_completion_file _terraform; then
-    compdef _gnu_generic terraform
+  # COMPLETIONS: Terraform
+  if command -v terraform >/dev/null 2>&1; then
+    if ! _has_completion_file _terraform; then
+      compdef _gnu_generic terraform
+    fi
   fi
-fi
 
-# COMPLETIONS: Usage CLI
-# Uses system completion files when available.
+  # COMPLETIONS: AWS CLI
+  if command -v aws_completer >/dev/null 2>&1 && whence -w complete >/dev/null 2>&1; then
+    complete -C aws_completer aws
+  elif command -v aws >/dev/null 2>&1 && ! _has_completion_file _aws; then
+    compdef _gnu_generic aws
+  fi
 
-# COMPLETIONS: AWS CLI
-if command -v aws_completer >/dev/null 2>&1 && whence -w complete >/dev/null 2>&1; then
-  complete -C aws_completer aws
-elif command -v aws >/dev/null 2>&1 && ! _has_completion_file _aws; then
-  compdef _gnu_generic aws
-fi
+  # COMPLETIONS: Flatpak and Arch helpers
+  # Most package-manager-installed completions are auto-loaded from fpath
+  # (e.g. /usr/share/zsh/site-functions) via compinit.
+  if command -v flatpak >/dev/null 2>&1 && ! _has_completion_file _flatpak; then
+    compdef _gnu_generic flatpak
+  fi
 
-# COMPLETIONS: Flatpak and Arch helpers
-# Most package-manager-installed completions are auto-loaded from fpath
-# (e.g. /usr/share/zsh/site-functions) via compinit.
-if command -v flatpak >/dev/null 2>&1 && ! _has_completion_file _flatpak; then
-  compdef _gnu_generic flatpak
-fi
+  if command -v paru >/dev/null 2>&1 && ! _has_completion_file _paru; then
+    compdef _gnu_generic paru
+  fi
 
-if command -v paru >/dev/null 2>&1 && ! _has_completion_file _paru; then
-  compdef _gnu_generic paru
-fi
+  if command -v yay >/dev/null 2>&1 && ! _has_completion_file _yay; then
+    compdef _gnu_generic yay
+  fi
 
-if command -v yay >/dev/null 2>&1 && ! _has_completion_file _yay; then
-  compdef _gnu_generic yay
-fi
-
-if command -v pacman >/dev/null 2>&1 && ! _has_completion_file _pacman; then
-  compdef _gnu_generic pacman
-fi
+  if command -v pacman >/dev/null 2>&1 && ! _has_completion_file _pacman; then
+    compdef _gnu_generic pacman
+  fi
+}
 
 # COMPLETIONS: Custom shell helpers
 _zsh_theme_names() {
-  local theme_dir="${ZSH_THEMES:-}"
   local -a themes
-
-  [[ -d "$theme_dir" ]] || return 0
-  themes=("$theme_dir"/*.zsh-theme(N:t:r))
+  themes=( ${(f)"$(_zsh_themes_available 2>/dev/null)"} )
   _values 'theme' $themes
 }
 
@@ -175,7 +176,7 @@ _zsh_themes_completion() {
 _zsh_setup_completion() {
   local -a setup_flags
   setup_flags=(
-    '--setup-all:clone repos and prepare virtualenv'
+    '--setup-all:clone repos, prepare virtualenv, install tooling and links'
     '--setup-venv:prepare virtualenv only'
     '--pull-repos:clone repos only'
     '--help:show help'
@@ -256,5 +257,19 @@ compdef _zsh_setup_completion zsh_setup zsh-setup
 compdef _zsh_python_completion zsh_python
 compdef _zsh_plugins_completion zsh_plugins zsh-plugins
 compdef _zsh_tools_completion tools
+
+_zsh_plasmoids_completion() {
+  _arguments -s \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '--dry-run[print actions without making changes]' \
+    '--prune-retired[remove registry entries whose payload URLs return 404/410]' \
+    '--strict-rate-limit[treat HTTP 429 as failure]'
+}
+compdef _zsh_plasmoids_completion plasmoids
+
+_zsh_health_completion() {
+  _arguments '(-h --help)'{-h,--help}'[show help]'
+}
+compdef _zsh_health_completion zsh_health zsh-health
 
 # END COMPLETIONS

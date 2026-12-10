@@ -1,4 +1,7 @@
 # TOOLS
+#
+# Commands: tools (updates + ~/.files symlinks), zsh_plugins (plugin repos),
+# plasmoids (KDE applet updates). See `tools --help` and `zsh_plugins --help`.
 
 _zsh_tools_mise_packages=(
 	android-sdk
@@ -16,7 +19,6 @@ _zsh_tools_mise_packages=(
 	fzf
 	gh
 	gitconfig
-	github-cli
 	helm
 	jq
 	kubectl
@@ -756,14 +758,11 @@ tools() {
 	local grub_version_after=""
 	local grub_was_updated=0
 	local grub_cfg=""
-	local runtime_user="${ZSH_RUNTIME_USER:-${USER:-$(id -un 2>/dev/null || whoami 2>/dev/null || print -r -- unknown)}}"
-	local pass_entry="${ZSH_TOOLS_SUDO_PASS_ENTRY:-pass.local.sudo.${runtime_user}}"
-	local pass_entry_alt="${ZSH_TOOLS_SUDO_PASS_ENTRY_ALT:-local/sudo/${runtime_user}}"
-	local pass_entry_path=""
-	local pass_line=""
-	local sudo_keepalive_pid=""
+	local sudo_pass_entry=""
+	local sudo_secret=""
+	local sudo_helper_dir=""
 	local sudo_askpass_script=""
-	local sudo_askpass_secret_file=""
+	local sudo_keepalive_pid=""
 	local -a plasmoid_args=()
 	local arg
 
@@ -788,6 +787,7 @@ tools() {
 				run_flatpak=0
 				run_plasma=0
 				run_firmware=0
+				run_vscode=0
 				;;
 			--brew-only)
 				run_mise=0
@@ -796,6 +796,7 @@ tools() {
 				run_flatpak=0
 				run_plasma=0
 				run_firmware=0
+				run_vscode=0
 				;;
 			--no-brew)
 				run_brew=0
@@ -833,21 +834,30 @@ tools() {
 				;;
 			--help|-h)
 				cat <<'EOF'
-	tools [--list-tools] [--list-links] [--setup-links] [--update] [--mise-only|--brew-only|--system-only] [--no-brew|--no-mise|--no-paru|--no-grub|--no-flatpak|--no-plasma|--plasma-strict-rate-limit|--no-firmware|--no-vscode] [--dry-run]
+tools <action...> [options]
+
+Actions (combinable):
+	--list-tools      list managed mise tools and whether each command is available
+	--list-links      show the ~/.files symlink map and link status
+	--setup-links     link ~/.files app configs into $HOME (existing files are backed up)
+	--update          update tools and the system, in order: mise, brew, system packages
+	                  (paru/yay/pacman/apt, sudo via pass), grub config, flatpak,
+	                  Plasma applets, firmware, VS Code extensions
+
+Update scope:
+	--mise-only | --brew-only    run only that stage
+	--system-only                skip the mise and brew stages
+	--no-mise --no-brew --no-paru --no-grub --no-flatpak --no-plasma --no-firmware --no-vscode
+	--plasma-strict-rate-limit   treat Plasma store HTTP 429 as a failure
+	--dry-run                    print what would run without changing anything
 
 Examples:
 	tools --list-tools
-	tools --list-links
-	tools --setup-links
 	tools --setup-links --dry-run
 	tools --update
 	tools --setup-links --update
 	tools --update --mise-only
-	tools --update --system-only
-	tools --update --no-grub
-	tools --update --plasma-strict-rate-limit
-	tools --update --no-firmware
-	tools --update --no-vscode
+	tools --update --system-only --no-grub
 	tools --update --dry-run
 EOF
 				return 0
@@ -1010,182 +1020,160 @@ EOF
 		fi
 	fi
 
-	if (( run_paru && run_grub && ! dry_run )); then
-		if command -v pacman >/dev/null 2>&1; then
-			grub_version_before="$(pacman -Q grub 2>/dev/null | awk '{print $2}')"
+	# System package stage: sudo credentials are only held inside this block.
+	{
+		if (( run_paru && run_grub && ! dry_run )); then
+			if command -v pacman >/dev/null 2>&1; then
+				grub_version_before="$(pacman -Q grub 2>/dev/null | awk '{print $2}')"
+			fi
 		fi
-	fi
 
-	if (( run_paru && linux_pkg_manager_available )); then
-		if (( dry_run )); then
-			echo "[dry-run] pass show $pass_entry (or $pass_entry_alt) | head -n1 | sudo -S -p '' -v"
-			echo "[dry-run] create temporary SUDO_ASKPASS helper for system package updates"
-			echo "[dry-run] start sudo keepalive during system package updates"
-		elif command -v sudo >/dev/null 2>&1; then
-			echo "tools: caching sudo credentials"
-
-			pass_entry_path="${pass_entry//.//}"
-			if [[ "$pass_entry_path" == pass/* ]]; then
-				pass_entry_path="${pass_entry_path#pass/}"
-			fi
-
-			if ! command -v pass >/dev/null 2>&1; then
-				echo "tools: pass is required for sudo auth but was not found"
-				return 1
-			fi
-
-			if pass show "$pass_entry" >/dev/null 2>&1; then
-				pass_line="$(pass show "$pass_entry" 2>/dev/null | head -n1)"
-				pass_entry_path="$pass_entry"
-			elif pass show "$pass_entry_path" >/dev/null 2>&1; then
-				pass_line="$(pass show "$pass_entry_path" 2>/dev/null | head -n1)"
-			elif pass show "$pass_entry_alt" >/dev/null 2>&1; then
-				pass_line="$(pass show "$pass_entry_alt" 2>/dev/null | head -n1)"
-				pass_entry_path="$pass_entry_alt"
-			else
-				echo "tools: could not read pass entry '$pass_entry' or '$pass_entry_path'"
-				echo "tools: ensure your pass store is unlocked first"
-				return 1
-			fi
-
-			if [[ -z "$pass_line" ]]; then
-				echo "tools: pass entry $pass_entry_path is empty"
-				return 1
-			fi
-
-			local sudo_bin="$(command -v sudo)"
-			printf '%s\n' "$pass_line" | env -u SUDO_ASKPASS "$sudo_bin" -S -p '' -v >/dev/null 2>&1 || {
-				echo "tools: sudo validation failed using pass entry $pass_entry_path"
-				return 1
-			}
-
-			sudo_askpass_secret_file="$(mktemp)"
-			printf '%s\n' "$pass_line" >"$sudo_askpass_secret_file"
-			chmod 600 "$sudo_askpass_secret_file"
-
-			sudo_askpass_script="$(mktemp)"
-			cat >"$sudo_askpass_script" <<EOF
-#!/usr/bin/env sh
-cat '$sudo_askpass_secret_file'
-EOF
-			chmod 700 "$sudo_askpass_script"
-
-			# Keep sudo timestamp fresh to avoid re-prompts during long updates.
-			(
-				while true; do
-					sudo -n true >/dev/null 2>&1 || exit 0
-					sleep 50
-				done
-			) >/dev/null 2>&1 &!
-			sudo_keepalive_pid="$!"
-		fi
-	fi
-
-	if (( run_paru )); then
-		if (( ! linux_pkg_manager_available )); then
-			echo "tools: skipping system package update (no supported Linux package manager found)"
-		elif (( is_ubuntu )); then
+		if (( run_paru && linux_pkg_manager_available )); then
 			if (( dry_run )); then
-				echo "[dry-run] sudo apt update && sudo apt upgrade -y"
-			else
-				if [[ -n "$sudo_askpass_script" ]]; then
-					SUDO_ASKPASS="$sudo_askpass_script" command sudo -A apt update && SUDO_ASKPASS="$sudo_askpass_script" command sudo -A apt upgrade -y
-				else
-					command sudo apt update && command sudo apt upgrade -y
+				echo "[dry-run] read sudo password from pass ($(_zsh_sudo_pass_entry 2>/dev/null || echo 'no entry found')) and validate with sudo -v"
+				echo "[dry-run] create temporary SUDO_ASKPASS helper for system package updates"
+				echo "[dry-run] start sudo keepalive during system package updates"
+			elif command -v sudo >/dev/null 2>&1; then
+				echo "tools: caching sudo credentials"
+
+				if ! command -v pass >/dev/null 2>&1; then
+					echo "tools: pass is required for sudo auth but was not found"
+					return 1
 				fi
-			fi
-		elif command -v paru >/dev/null 2>&1; then
-			if (( dry_run )); then
-				echo "[dry-run] paru --sudoloop -Syu (with SUDO_ASKPASS when pass entry exists)"
-			else
-				if [[ -n "$sudo_askpass_script" ]]; then
-					SUDO_ASKPASS="$sudo_askpass_script" paru --sudoloop --sudo sudo --sudoflags "-A" -Syu
-				else
-					paru --sudoloop -Syu
+
+				sudo_pass_entry="$(_zsh_sudo_pass_entry)" || {
+					echo "tools: no sudo pass entry found (set ZSH_SUDO_PASS_ENTRY, default local/sudo/${ZSH_RUNTIME_USER:-$USER})"
+					return 1
+				}
+
+				sudo_secret="$(_zsh_sudo_pass_secret)"
+				if [[ -z "$sudo_secret" ]]; then
+					echo "tools: could not read pass entry '$sudo_pass_entry' (is your pass store unlocked?)"
+					return 1
 				fi
+
+				printf '%s\n' "$sudo_secret" | env -u SUDO_ASKPASS "${commands[sudo]}" -S -p '' -v >/dev/null 2>&1 || {
+					echo "tools: sudo validation failed using pass entry $sudo_pass_entry"
+					return 1
+				}
+
+				sudo_helper_dir="$(_zsh_sudo_make_askpass "$sudo_secret")" || {
+					echo "tools: could not create SUDO_ASKPASS helper"
+					return 1
+				}
+				sudo_secret=""
+				sudo_askpass_script="$sudo_helper_dir/askpass"
+
+				# Keep sudo timestamp fresh to avoid re-prompts during long updates.
+				(
+					while true; do
+						sudo -n true >/dev/null 2>&1 || exit 0
+						sleep 50
+					done
+				) >/dev/null 2>&1 &!
+				sudo_keepalive_pid="$!"
 			fi
-		elif command -v yay >/dev/null 2>&1; then
-			if (( dry_run )); then
-				echo "[dry-run] yay -Syu"
-			else
-				yay -Syu
-			fi
-		elif command -v pacman >/dev/null 2>&1; then
-			if (( dry_run )); then
-				echo "[dry-run] sudo pacman -Syu"
-			else
-				command sudo pacman -Syu
-			fi
-		else
-			echo "tools: skipping system package update (no supported Linux package manager found)"
 		fi
-	fi
 
-	if (( run_grub )); then
-		if (( dry_run )); then
-			echo "[dry-run] if grub package version changed, regenerate grub config"
-			echo "[dry-run] sudo grub-mkconfig -o /boot/grub/grub.cfg (or /boot/grub2/grub.cfg)"
-		elif (( ! run_paru )); then
-			echo "tools: skipping grub config refresh (system package update disabled)"
-		elif ! command -v pacman >/dev/null 2>&1; then
-			echo "tools: skipping grub config refresh (pacman not found)"
-		else
-			grub_version_after="$(pacman -Q grub 2>/dev/null | awk '{print $2}')"
-			if [[ -n "$grub_version_before" && -n "$grub_version_after" && "$grub_version_before" != "$grub_version_after" ]]; then
-				grub_was_updated=1
-			fi
-
-			if (( grub_was_updated )); then
-				if command -v grub-mkconfig >/dev/null 2>&1; then
-					if [[ -f /boot/grub/grub.cfg || -d /boot/grub ]]; then
-						grub_cfg="/boot/grub/grub.cfg"
-					elif [[ -f /boot/grub2/grub.cfg || -d /boot/grub2 ]]; then
-						grub_cfg="/boot/grub2/grub.cfg"
+		if (( run_paru )); then
+			if (( ! linux_pkg_manager_available )); then
+				echo "tools: skipping system package update (no supported Linux package manager found)"
+			elif (( is_ubuntu )); then
+				if (( dry_run )); then
+					echo "[dry-run] sudo apt update && sudo apt upgrade -y"
+				else
+					if [[ -n "$sudo_askpass_script" ]]; then
+						SUDO_ASKPASS="$sudo_askpass_script" command sudo -A apt update && SUDO_ASKPASS="$sudo_askpass_script" command sudo -A apt upgrade -y
+					else
+						command sudo apt update && command sudo apt upgrade -y
 					fi
+				fi
+			elif command -v paru >/dev/null 2>&1; then
+				if (( dry_run )); then
+					echo "[dry-run] paru --sudoloop -Syu (with SUDO_ASKPASS when pass entry exists)"
+				else
+					if [[ -n "$sudo_askpass_script" ]]; then
+						SUDO_ASKPASS="$sudo_askpass_script" paru --sudoloop --sudo sudo --sudoflags "-A" -Syu
+					else
+						paru --sudoloop -Syu
+					fi
+				fi
+			elif command -v yay >/dev/null 2>&1; then
+				if (( dry_run )); then
+					echo "[dry-run] yay -Syu"
+				else
+					yay -Syu
+				fi
+			elif command -v pacman >/dev/null 2>&1; then
+				if (( dry_run )); then
+					echo "[dry-run] sudo pacman -Syu"
+				else
+					command sudo pacman -Syu
+				fi
+			else
+				echo "tools: skipping system package update (no supported Linux package manager found)"
+			fi
+		fi
 
-					if [[ -n "$grub_cfg" ]]; then
-						echo "tools: grub updated ($grub_version_before -> $grub_version_after), regenerating $grub_cfg"
-						if [[ -n "$sudo_askpass_script" ]]; then
-							SUDO_ASKPASS="$sudo_askpass_script" command sudo -A -v || {
-								echo "tools: sudo validation failed before grub config refresh"
-								return 1
-							}
-							SUDO_ASKPASS="$sudo_askpass_script" command sudo -A grub-mkconfig -o "$grub_cfg"
+		if (( run_grub )); then
+			if (( dry_run )); then
+				echo "[dry-run] if grub package version changed, regenerate grub config"
+				echo "[dry-run] sudo grub-mkconfig -o /boot/grub/grub.cfg (or /boot/grub2/grub.cfg)"
+			elif (( ! run_paru )); then
+				echo "tools: skipping grub config refresh (system package update disabled)"
+			elif ! command -v pacman >/dev/null 2>&1; then
+				echo "tools: skipping grub config refresh (pacman not found)"
+			else
+				grub_version_after="$(pacman -Q grub 2>/dev/null | awk '{print $2}')"
+				if [[ -n "$grub_version_before" && -n "$grub_version_after" && "$grub_version_before" != "$grub_version_after" ]]; then
+					grub_was_updated=1
+				fi
+
+				if (( grub_was_updated )); then
+					if command -v grub-mkconfig >/dev/null 2>&1; then
+						if [[ -f /boot/grub/grub.cfg || -d /boot/grub ]]; then
+							grub_cfg="/boot/grub/grub.cfg"
+						elif [[ -f /boot/grub2/grub.cfg || -d /boot/grub2 ]]; then
+							grub_cfg="/boot/grub2/grub.cfg"
+						fi
+
+						if [[ -n "$grub_cfg" ]]; then
+							echo "tools: grub updated ($grub_version_before -> $grub_version_after), regenerating $grub_cfg"
+							if [[ -n "$sudo_askpass_script" ]]; then
+								SUDO_ASKPASS="$sudo_askpass_script" command sudo -A -v || {
+									echo "tools: sudo validation failed before grub config refresh"
+									return 1
+								}
+								SUDO_ASKPASS="$sudo_askpass_script" command sudo -A grub-mkconfig -o "$grub_cfg"
+							else
+								command sudo -v || {
+									echo "tools: sudo validation failed before grub config refresh"
+									return 1
+								}
+								command sudo grub-mkconfig -o "$grub_cfg"
+							fi
 						else
-							command sudo -v || {
-								echo "tools: sudo validation failed before grub config refresh"
-								return 1
-							}
-							command sudo grub-mkconfig -o "$grub_cfg"
+							echo "tools: grub updated ($grub_version_before -> $grub_version_after), but no grub.cfg path found"
+							echo "tools: expected /boot/grub/grub.cfg or /boot/grub2/grub.cfg"
 						fi
 					else
-						echo "tools: grub updated ($grub_version_before -> $grub_version_after), but no grub.cfg path found"
-						echo "tools: expected /boot/grub/grub.cfg or /boot/grub2/grub.cfg"
+						echo "tools: grub updated ($grub_version_before -> $grub_version_after), but grub-mkconfig not found"
 					fi
 				else
-					echo "tools: grub updated ($grub_version_before -> $grub_version_after), but grub-mkconfig not found"
-				fi
-			else
-				if [[ -n "$grub_version_after" ]]; then
-					echo "tools: skipping grub config refresh (grub unchanged: $grub_version_after)"
-				else
-					echo "tools: skipping grub config refresh (grub package not installed)"
+					if [[ -n "$grub_version_after" ]]; then
+						echo "tools: skipping grub config refresh (grub unchanged: $grub_version_after)"
+					else
+						echo "tools: skipping grub config refresh (grub package not installed)"
+					fi
 				fi
 			fi
 		fi
-	fi
-
-	if [[ -n "$sudo_keepalive_pid" ]]; then
-		kill "$sudo_keepalive_pid" >/dev/null 2>&1 || true
-	fi
-
-	if [[ -n "$sudo_askpass_script" && -f "$sudo_askpass_script" ]]; then
-		rm -f "$sudo_askpass_script"
-	fi
-
-	if [[ -n "$sudo_askpass_secret_file" && -f "$sudo_askpass_secret_file" ]]; then
-		rm -f "$sudo_askpass_secret_file"
-	fi
+	} always {
+		# Runs on every exit path (errors, early returns, Ctrl-C).
+		[[ -n "$sudo_keepalive_pid" ]] && kill "$sudo_keepalive_pid" >/dev/null 2>&1
+		[[ -n "$sudo_helper_dir" ]] && rm -rf -- "$sudo_helper_dir"
+		sudo_keepalive_pid="" sudo_helper_dir="" sudo_askpass_script=""
+	}
 
 	if (( run_flatpak )); then
 		if command -v flatpak >/dev/null 2>&1; then
@@ -1572,7 +1560,7 @@ EOF
 	local missing=0
 
 	while IFS= read -r line || [[ -n "$line" ]]; do
-		line="${line%%#*}"
+		line="${line%%\#*}"
 		line="${line#"${line%%[![:space:]]*}"}"
 		line="${line%"${line##*[![:space:]]}"}"
 		[[ -n "$line" ]] || continue
@@ -1651,72 +1639,75 @@ EOF
 
 alias zsh-plugins='zsh_plugins'
 
-	plasmoids() {
-		local dry_run=0
-		local prune_retired=0
-		local strict_rate_limit=0
-		local arg
-		local registry_file="$HOME/.local/share/knewstuff3/plasmoids.knsregistry"
-		local applet_root="$HOME/.local/share/plasma/plasmoids/"
-		local tmp_dir=""
-		local registry_dump=""
-		local request_spacing_seconds=1
-		local processed_count=0
-		local updated_count=0
-		local failed_count=0
-		local skipped_count=0
-		local pruned_count=0
-		local rate_limited_count=0
-		local -a retired_indexes=()
+# plasmoids: update user-installed Plasma applets from the KNewStuff registry
+# (called by `tools --update` on KDE Plasma).
+plasmoids() {
+	local dry_run=0
+	local prune_retired=0
+	local strict_rate_limit=0
+	local arg
+	local registry_file="$HOME/.local/share/knewstuff3/plasmoids.knsregistry"
+	local applet_root="$HOME/.local/share/plasma/plasmoids/"
+	local tmp_dir=""
+	local registry_dump=""
+	local request_spacing_seconds=1
+	local processed_count=0
+	local updated_count=0
+	local failed_count=0
+	local skipped_count=0
+	local pruned_count=0
+	local rate_limited_count=0
+	local uptodate_count=0
+	local -a retired_indexes=()
 
-		for arg in "$@"; do
-			case "$arg" in
-				--dry-run)
-					dry_run=1
-					;;
-				--prune-retired)
-					prune_retired=1
-					;;
-				--strict-rate-limit)
-					strict_rate_limit=1
-					;;
-				--help|-h)
-					cat <<-'EOF'
-	plasmoids [--dry-run] [--prune-retired] [--strict-rate-limit]
+	for arg in "$@"; do
+		case "$arg" in
+			--dry-run)
+				dry_run=1
+				;;
+			--prune-retired)
+				prune_retired=1
+				;;
+			--strict-rate-limit)
+				strict_rate_limit=1
+				;;
+			--help|-h)
+				cat <<-'EOF'
+plasmoids [--dry-run] [--prune-retired] [--strict-rate-limit]
 
-	Download and upgrade installed Plasma applets from the local KNewStuff registry.
-	This stays terminal-only and does not open Discover.
-	Use --prune-retired to remove entries whose payload URLs return HTTP 404/410.
-	HTTP 429 is treated as deferred by default; use --strict-rate-limit to fail on it.
+Download and upgrade installed Plasma applets from the local KNewStuff registry.
+This stays terminal-only and does not open Discover.
+Use --prune-retired to remove entries the store reports as removed.
+HTTP 429 is treated as deferred by default; use --strict-rate-limit to fail on it.
 EOF
-					return 0
-					;;
-				*)
-					echo "plasmoids: unknown flag '$arg'"
-					echo "try: plasmoids --help"
-					return 1
-					;;
-			esac
-		done
+				return 0
+				;;
+			*)
+				echo "plasmoids: unknown flag '$arg'"
+				echo "try: plasmoids --help"
+				return 1
+				;;
+		esac
+	done
 
-		if [[ ! -r "$registry_file" ]]; then
-			echo "plasmoids: registry not found: $registry_file"
-			return 1
-		fi
+	if [[ ! -r "$registry_file" ]]; then
+		echo "plasmoids: registry not found: $registry_file"
+		return 1
+	fi
 
-		if ! command -v kpackagetool6 >/dev/null 2>&1; then
-			echo "plasmoids: kpackagetool6 not found"
-			return 1
-		fi
+	if ! command -v kpackagetool6 >/dev/null 2>&1; then
+		echo "plasmoids: kpackagetool6 not found"
+		return 1
+	fi
 
-		if ! command -v curl >/dev/null 2>&1; then
-			echo "plasmoids: curl not found"
-			return 1
-		fi
+	if ! command -v curl >/dev/null 2>&1; then
+		echo "plasmoids: curl not found"
+		return 1
+	fi
 
-		tmp_dir="$(mktemp -d)"
-		registry_dump="$(mktemp)"
-		python - "$registry_file" >"$registry_dump" <<'PY'
+	tmp_dir="$(mktemp -d)"
+	registry_dump="$(mktemp)"
+	python - "$registry_file" >"$registry_dump" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -1732,88 +1723,140 @@ for idx, stuff in enumerate(root.findall('./stuff')):
         continue
     if not payload or not installed_file:
         continue
-    print(f'{idx}\t{name}\t{payload}\t{installed_file}')
+    # "-" placeholders keep columns aligned (zsh read collapses consecutive tabs).
+    version = (stuff.findtext('version') or '').strip() or '-'
+    provider = (stuff.findtext('providerid') or '').strip() or '-'
+    content_id = (stuff.findtext('id') or '').strip() or '-'
+    print(f'{idx}\t{name}\t{payload}\t{installed_file}\t{version}\t{provider}\t{content_id}')
 PY
 
-		if (( dry_run && prune_retired )); then
-			echo "plasmoids: note --prune-retired has no effect with --dry-run"
+	if (( dry_run && prune_retired )); then
+		echo "plasmoids: note --prune-retired has no effect with --dry-run"
+	fi
+
+	while IFS=$'\t' read -r stuff_index package_name payload_url installed_file registry_version provider_id content_id; do
+		[[ -n "$payload_url" && -n "$installed_file" ]] || continue
+		[[ "$registry_version" == "-" ]] && registry_version=""
+		local installed_dir="${installed_file%/}"
+		local metadata_file="$installed_dir/metadata.json"
+
+		# Keep to true Plasma applets at the standard metadata location.
+		[[ "$installed_dir" == "$applet_root"* ]] || continue
+		[[ "$installed_dir" == *"/contents/"* ]] && continue
+		[[ "$installed_dir" == *".disabled."* ]] && continue
+		[[ -f "$metadata_file" ]] || continue
+
+		local payload_name="${payload_url##*/}"
+		local payload_path="$tmp_dir/$payload_name"
+		local http_code=""
+		local curl_exit=0
+		local attempt=0
+		local max_attempts=3
+		local sleep_seconds=2
+		local installed_version=""
+		local resolve_status=""
+		local remote_version=""
+		local fresh_url=""
+
+		if (( processed_count > 0 )); then
+			sleep "$request_spacing_seconds"
+		fi
+		processed_count=$((processed_count + 1))
+
+		# Stored payload URLs are signed pling links that expire (~2 days; HTTP 410
+		# "link expired"), so resolve a fresh link from the OCS API every run.
+		if [[ "$provider_id" == "-" || "$content_id" == "-" ]]; then
+			echo "plasmoids: no store id for $package_name; skipping"
+			skipped_count=$((skipped_count + 1))
+			continue
 		fi
 
-		while IFS=$'\t' read -r stuff_index package_name payload_url installed_file; do
-			[[ -n "$payload_url" && -n "$installed_file" ]] || continue
-			local installed_dir="${installed_file%/}"
-			local metadata_file="$installed_dir/metadata.json"
+		IFS=$'\t' read -r resolve_status fresh_url remote_version < <(
+			curl -sS -L -m 30 --retry 2 --retry-all-errors "https://${provider_id}/ocs/v1/content/data/${content_id}" 2>/dev/null |
+				python -c '
+import sys, xml.etree.ElementTree as ET
+want = sys.argv[1]
+try:
+    root = ET.fromstring(sys.stdin.read())
+except Exception:
+    print("error\t-\t-"); raise SystemExit
+if (root.findtext("meta/statuscode") or "").strip() != "100":
+    print("retired\t-\t-"); raise SystemExit
+c = root.find("data/content")
+if c is None:
+    print("retired\t-\t-"); raise SystemExit
+files = []
+n = 1
+while c.find(f"downloadlink{n}") is not None:
+    link = (c.findtext(f"downloadlink{n}") or "").strip()
+    if link:
+        files.append((link, (c.findtext(f"downloadname{n}") or "").strip(), (c.findtext(f"download_version{n}") or "").strip()))
+    n += 1
+if not files:
+    print("retired\t-\t-"); raise SystemExit
+pick = next((f for f in files if f[1] == want), files[0])
+print("ok\t" + pick[0] + "\t" + (pick[2] or (c.findtext("version") or "").strip() or "-"))
+' "$payload_name"
+		)
 
-			# Keep to true Plasma applets at the standard metadata location.
-			[[ "$installed_dir" == "$applet_root"* ]] || continue
-			[[ "$installed_dir" == *"/contents/"* ]] && continue
-			[[ "$installed_dir" == *".disabled."* ]] && continue
-			[[ -f "$metadata_file" ]] || continue
+		if [[ "$resolve_status" == "retired" ]]; then
+			echo "plasmoids: skipped retired package $package_name (removed from store)"
+			skipped_count=$((skipped_count + 1))
+			if (( prune_retired && ! dry_run )) && [[ -n "$stuff_index" ]]; then
+				retired_indexes+=("$stuff_index")
+			fi
+			continue
+		fi
 
-			local payload_name="${payload_url##*/}"
-			local payload_path="$tmp_dir/$payload_name"
-			local http_code=""
-			local curl_exit=0
-			local attempt=0
-			local max_attempts=3
-			local sleep_seconds=2
+		if [[ "$resolve_status" != "ok" || -z "$fresh_url" ]]; then
+			echo "plasmoids: could not resolve download link for $package_name"
+			failed_count=$((failed_count + 1))
+			continue
+		fi
 
-			if (( dry_run )); then
-				echo "[dry-run] curl -L --fail --output '$payload_path' '$payload_url' && kpackagetool6 --type Plasma/Applet --upgrade '$payload_path'"
-				continue
+		[[ "$remote_version" == "-" ]] && remote_version=""
+		installed_version="$(jq -r '.KPlugin.Version // empty' "$metadata_file" 2>/dev/null)"
+		[[ -n "$installed_version" ]] || installed_version="$registry_version"
+
+		# Normalize "v1" / "1" / "1.0.0" so equivalent versions compare equal.
+		local norm_installed="${${installed_version:l}#v}"
+		local norm_remote="${${remote_version:l}#v}"
+		while [[ "$norm_installed" == *.0 ]]; do norm_installed="${norm_installed%.0}"; done
+		while [[ "$norm_remote" == *.0 ]]; do norm_remote="${norm_remote%.0}"; done
+
+		if [[ -n "$norm_installed" && "$norm_installed" == "$norm_remote" ]]; then
+			uptodate_count=$((uptodate_count + 1))
+			continue
+		fi
+
+		payload_url="$fresh_url"
+
+		if (( dry_run )); then
+			echo "[dry-run] $package_name ${installed_version:-?} -> ${remote_version:-?}: curl -L --output '$payload_path' <fresh link> && kpackagetool6 --type Plasma/Applet --upgrade '$payload_path'"
+			continue
+		fi
+
+		while (( attempt < max_attempts )); do
+			attempt=$((attempt + 1))
+			http_code="$(curl -L --silent --show-error --output "$payload_path" --write-out '%{http_code}' "$payload_url")"
+			curl_exit=$?
+
+			if (( curl_exit == 0 )) && [[ "$http_code" != "429" ]]; then
+				break
 			fi
 
-			if (( processed_count > 0 )); then
-				sleep "$request_spacing_seconds"
-			fi
-			processed_count=$((processed_count + 1))
-
-			while (( attempt < max_attempts )); do
-				attempt=$((attempt + 1))
-				http_code="$(curl -L --silent --show-error --output "$payload_path" --write-out '%{http_code}' "$payload_url")"
-				curl_exit=$?
-
-				if (( curl_exit == 0 )) && [[ "$http_code" != "429" ]]; then
-					break
-				fi
-
-				if (( attempt < max_attempts )); then
-					if [[ "$http_code" == "429" ]]; then
-						echo "plasmoids: rate limited for $package_name (HTTP 429), retrying in ${sleep_seconds}s (attempt $attempt/$max_attempts)"
-					else
-						echo "plasmoids: temporary download error for $package_name, retrying in ${sleep_seconds}s (attempt $attempt/$max_attempts)"
-					fi
-					sleep "$sleep_seconds"
-					sleep_seconds=$((sleep_seconds * 2))
-				fi
-			done
-
-			if (( curl_exit != 0 )); then
+			if (( attempt < max_attempts )); then
 				if [[ "$http_code" == "429" ]]; then
-					echo "plasmoids: deferred $package_name due to HTTP 429 after $max_attempts attempts"
-					rate_limited_count=$((rate_limited_count + 1))
-					if (( strict_rate_limit )); then
-						failed_count=$((failed_count + 1))
-					fi
-					rm -f "$payload_path"
-					continue
+					echo "plasmoids: rate limited for $package_name (HTTP 429), retrying in ${sleep_seconds}s (attempt $attempt/$max_attempts)"
+				else
+					echo "plasmoids: temporary download error for $package_name, retrying in ${sleep_seconds}s (attempt $attempt/$max_attempts)"
 				fi
-
-				echo "plasmoids: download failed for $package_name"
-				failed_count=$((failed_count + 1))
-				continue
+				sleep "$sleep_seconds"
+				sleep_seconds=$((sleep_seconds * 2))
 			fi
+		done
 
-			if [[ "$http_code" == "410" || "$http_code" == "404" ]]; then
-				echo "plasmoids: skipped retired package $package_name (HTTP $http_code)"
-				skipped_count=$((skipped_count + 1))
-				if (( prune_retired )) && [[ -n "$stuff_index" ]]; then
-					retired_indexes+=("$stuff_index")
-				fi
-				rm -f "$payload_path"
-				continue
-			fi
-
+		if (( curl_exit != 0 )); then
 			if [[ "$http_code" == "429" ]]; then
 				echo "plasmoids: deferred $package_name due to HTTP 429 after $max_attempts attempts"
 				rate_limited_count=$((rate_limited_count + 1))
@@ -1824,24 +1867,107 @@ PY
 				continue
 			fi
 
-			if [[ "$http_code" != 2* ]]; then
-				echo "plasmoids: download failed for $package_name (HTTP $http_code)"
+			echo "plasmoids: download failed for $package_name"
+			failed_count=$((failed_count + 1))
+			continue
+		fi
+
+		if [[ "$http_code" == "429" ]]; then
+			echo "plasmoids: deferred $package_name due to HTTP 429 after $max_attempts attempts"
+			rate_limited_count=$((rate_limited_count + 1))
+			if (( strict_rate_limit )); then
 				failed_count=$((failed_count + 1))
-				rm -f "$payload_path"
-				continue
 			fi
+			rm -f "$payload_path"
+			continue
+		fi
 
-			if ! kpackagetool6 --type Plasma/Applet --upgrade "$payload_path" >/dev/null 2>&1; then
-				echo "plasmoids: upgrade failed for $package_name"
-				failed_count=$((failed_count + 1))
-				continue
+		if [[ "$http_code" != 2* ]]; then
+			echo "plasmoids: download failed for $package_name (HTTP $http_code)"
+			failed_count=$((failed_count + 1))
+			rm -f "$payload_path"
+			continue
+		fi
+
+		# kpackagetool6 only lists/upgrades packages whose metadata declares
+		# KPackageStructure; some store uploads omit it. Patch the installed copy
+		# and an extracted copy of the payload so --upgrade can proceed.
+		local upgrade_source="$payload_path"
+		if ! jq -e '.KPackageStructure' "$metadata_file" >/dev/null 2>&1; then
+			local patched_metadata="$metadata_file.tmp.$$"
+			if jq '. + {KPackageStructure: "Plasma/Applet"}' "$metadata_file" >"$patched_metadata" 2>/dev/null; then
+				mv -f "$patched_metadata" "$metadata_file"
+			else
+				rm -f "$patched_metadata"
 			fi
+		fi
+		local patched_dir
+		patched_dir="$(python - "$payload_path" "$tmp_dir/extract-$processed_count" <<'PY'
+import json, os, sys, tarfile, zipfile
+src, out = sys.argv[1], sys.argv[2]
+def find_meta():
+    hits = []
+    for root, dirs, files in os.walk(out):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        if "metadata.json" in files:
+            hits.append(root)
+    return min(hits, key=lambda p: p.count(os.sep)) if hits else None
+# Only extract when the payload's metadata lacks KPackageStructure.
+try:
+    if zipfile.is_zipfile(src):
+        with zipfile.ZipFile(src) as z:
+            names = [n for n in z.namelist() if n.endswith("metadata.json") and "/.git/" not in n]
+            if not names:
+                raise SystemExit
+            meta = json.loads(z.read(min(names, key=lambda n: n.count("/"))))
+            if "KPackageStructure" in meta:
+                raise SystemExit
+            for n in z.namelist():
+                dest = os.path.realpath(os.path.join(out, n))
+                if not dest.startswith(os.path.realpath(out) + os.sep):
+                    raise SystemExit
+            z.extractall(out)
+    elif tarfile.is_tarfile(src):
+        with tarfile.open(src) as t:
+            members = [m for m in t.getmembers() if m.name.endswith("metadata.json") and "/.git/" not in m.name]
+            if not members:
+                raise SystemExit
+            meta = json.load(t.extractfile(min(members, key=lambda m: m.name.count("/"))))
+            if "KPackageStructure" in meta:
+                raise SystemExit
+            t.extractall(out, filter="data")
+    else:
+        raise SystemExit
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit
+root = find_meta()
+if not root:
+    raise SystemExit
+path = os.path.join(root, "metadata.json")
+with open(path) as f:
+    meta = json.load(f)
+meta["KPackageStructure"] = "Plasma/Applet"
+with open(path, "w") as f:
+    json.dump(meta, f, indent=4)
+print(root)
+PY
+)"
+		[[ -n "$patched_dir" && -d "$patched_dir" ]] && upgrade_source="$patched_dir"
 
-			updated_count=$((updated_count + 1))
-		done < "$registry_dump"
+		local upgrade_output
+		if ! upgrade_output="$(kpackagetool6 --type Plasma/Applet --upgrade "$upgrade_source" 2>&1)"; then
+			echo "plasmoids: upgrade failed for $package_name: ${${(f)upgrade_output}[-1]}"
+			failed_count=$((failed_count + 1))
+			continue
+		fi
 
-		if (( prune_retired && ! dry_run && ${#retired_indexes[@]} > 0 )); then
-			python - "$registry_file" "${retired_indexes[@]}" <<'PY'
+		updated_count=$((updated_count + 1))
+	done < "$registry_dump"
+
+	if (( prune_retired && ! dry_run && ${#retired_indexes[@]} > 0 )); then
+		python - "$registry_file" "${retired_indexes[@]}" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
@@ -1860,28 +1986,28 @@ for idx in sorted(to_remove, reverse=True):
 
 tree.write(registry_file, encoding='utf-8', xml_declaration=True)
 PY
-			pruned_count=${#retired_indexes[@]}
-			echo "plasmoids: pruned $pruned_count retired registry entr$( (( pruned_count == 1 )) && echo 'y' || echo 'ies' )"
-		fi
+		pruned_count=${#retired_indexes[@]}
+		echo "plasmoids: pruned $pruned_count retired registry entr$( (( pruned_count == 1 )) && echo 'y' || echo 'ies' )"
+	fi
 
-		if [[ -n "$tmp_dir" && -d "$tmp_dir" ]]; then
-			rm -rf "$tmp_dir"
-		fi
+	if [[ -n "$tmp_dir" && -d "$tmp_dir" ]]; then
+		rm -rf "$tmp_dir"
+	fi
 
-		if [[ -n "$registry_dump" && -f "$registry_dump" ]]; then
-			rm -f "$registry_dump"
-		fi
+	if [[ -n "$registry_dump" && -f "$registry_dump" ]]; then
+		rm -f "$registry_dump"
+	fi
 
-		if (( failed_count > 0 )); then
-			echo "plasmoids: updated $updated_count package(s), $skipped_count skipped, $pruned_count pruned, $rate_limited_count rate-limited, $failed_count failed"
-			return 1
-		fi
+	if (( failed_count > 0 )); then
+		echo "plasmoids: updated $updated_count package(s), $uptodate_count up to date, $skipped_count skipped, $pruned_count pruned, $rate_limited_count rate-limited, $failed_count failed"
+		return 1
+	fi
 
-		if (( rate_limited_count > 0 )); then
-			echo "plasmoids: note $rate_limited_count package(s) were deferred due to HTTP 429; rerun later to retry"
-		fi
+	if (( rate_limited_count > 0 )); then
+		echo "plasmoids: note $rate_limited_count package(s) were deferred due to HTTP 429; rerun later to retry"
+	fi
 
-		echo "plasmoids: updated $updated_count package(s), $skipped_count skipped, $pruned_count pruned, $rate_limited_count rate-limited"
-	}
+	echo "plasmoids: updated $updated_count package(s), $uptodate_count up to date, $skipped_count skipped, $pruned_count pruned, $rate_limited_count rate-limited"
+}
 
 # END TOOLS

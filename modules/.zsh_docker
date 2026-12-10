@@ -1,4 +1,7 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# DOCKER — Colima-aware docker/compose helpers and aliases (`docker_stack --help`).
+# Startup only touches colima when it is installed; nothing auto-starts unless
+# ZSH_DOCKER_AUTO_START=true.
 
 typeset -g ZSH_DOCKER_COLIMA_PROFILE="${ZSH_DOCKER_COLIMA_PROFILE:-default}"
 typeset -g ZSH_DOCKER_AUTO_START="${ZSH_DOCKER_AUTO_START:-false}"
@@ -195,6 +198,7 @@ d-debian() {
 	_zsh_docker_cli run -v "$PWD":/shared --rm -it debian:latest /bin/bash
 }
 
+# CentOS 7/6 images are end-of-life; kept for legacy testing.
 d-centos() {
 	_zsh_docker_cli run -v "$PWD":/shared --rm -it centos:centos7 /bin/bash
 }
@@ -204,11 +208,11 @@ d-centos6() {
 }
 
 d-fedora() {
-	_zsh_docker_cli run -v "$PWD":/shared --rm -it fedora:20 /bin/bash
+	_zsh_docker_cli run -v "$PWD":/shared --rm -it fedora:latest /bin/bash
 }
 
 d-ubuntu() {
-	_zsh_docker_cli run -v "$PWD":/shared --rm -it ubuntu:14.04 /bin/bash
+	_zsh_docker_cli run -v "$PWD":/shared --rm -it ubuntu:latest /bin/bash
 }
 
 docker-tags() {
@@ -352,3 +356,5 @@ fi
 # Prime environment on startup when colima is installed.
 _zsh_docker_apply_colima_env >/dev/null 2>&1 || true
 _zsh_docker_sync_context >/dev/null 2>&1 || true
+
+# END DOCKER

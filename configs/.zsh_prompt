@@ -1,563 +1,293 @@
 #!/usr/bin/env zsh
+# PROMPT
+#
+# Built-in prompt (derived from typewritten). Rebuilt in precmd/chpwd; skips work
+# when nothing visible changed.
+#
+# Layouts (ZSH_PROMPT_LAYOUT):
+#   singleline_verbose (default)  user@host  ~/c/path ›            dir | repo 🠞 branch !
+#   multiline                     user@host \n ~/c/path ›          dir | repo 🠞 branch !
+#   pure                          \n ~/c/path › | repo 🠞 branch    dir
+#   pure_verbose                  \n user@host \n ~/c/path › | repo 🠞 branch    dir
+#   half_pure                     \n branch +?!  \n ~/c/path ›     dir
+#
+# Git status glyphs: + staged  ? untracked  ! modified  » renamed  — deleted
+#   # unmerged  ~ diverged  |• ahead  •| behind  $ stash   "rebasing" = detached HEAD
+# Cost per prompt inside a repo: two git processes (rev-parse + status).
+# Hide git info for a repo: git config oh-my-zsh.hide-status 1
+#
+# Pressing Enter on an empty line runs ZSH_PROMPT_MAGIC_ENTER_ACTIONS
+# (default: the zsh-magic-dashboard plugin).
 
 autoload -Uz add-zsh-hook colors
 colors
+zmodload zsh/parameter 2>/dev/null   # $jobstates
 
+# --- configuration ------------------------------------------------------------
 typeset -g ZSH_PROMPT_LAYOUT="${ZSH_PROMPT_LAYOUT:-singleline_verbose}"
-typeset -g ZSH_PROMPT_RELATIVE_PATH="${ZSH_PROMPT_RELATIVE_PATH:-adaptive}"
-typeset -g ZSH_PROMPT_CURSOR="${ZSH_PROMPT_CURSOR:-terminal}"
-typeset -g ZSH_PROMPT_GLYPH_MODE="${ZSH_PROMPT_GLYPH_MODE:-unicode}"
+typeset -g ZSH_PROMPT_CURSOR="${ZSH_PROMPT_CURSOR:-terminal}"            # terminal|block|beam|underline
+typeset -g ZSH_PROMPT_GLYPH_MODE="${ZSH_PROMPT_GLYPH_MODE:-unicode}"     # unicode|ascii
 typeset -g ZSH_PROMPT_SYMBOL_ASCII="${ZSH_PROMPT_SYMBOL_ASCII:->}"
 typeset -g ZSH_PROMPT_SYMBOL_UNICODE="${ZSH_PROMPT_SYMBOL_UNICODE:-›}"
 typeset -g ZSH_PROMPT_ARROW_ASCII="${ZSH_PROMPT_ARROW_ASCII:->}"
 typeset -g ZSH_PROMPT_ARROW_UNICODE="${ZSH_PROMPT_ARROW_UNICODE:-🠞 }"
-typeset -g ZSH_PROMPT_SYMBOL="${ZSH_PROMPT_SYMBOL:-}"
-typeset -g ZSH_PROMPT_ARROW_SYMBOL="${ZSH_PROMPT_ARROW_SYMBOL:-}"
+typeset -g ZSH_PROMPT_SYMBOL="${ZSH_PROMPT_SYMBOL:-}"                    # overrides glyph mode
+typeset -g ZSH_PROMPT_ARROW_SYMBOL="${ZSH_PROMPT_ARROW_SYMBOL:-}"        # overrides glyph mode
 typeset -g ZSH_PROMPT_DISABLE_RETURN_CODE="${ZSH_PROMPT_DISABLE_RETURN_CODE:-false}"
 typeset -g ZSH_PROMPT_LEFT_PREFIX="${ZSH_PROMPT_LEFT_PREFIX:-}"
 typeset -g ZSH_PROMPT_LEFT_PREFIX_FUNCTION="${ZSH_PROMPT_LEFT_PREFIX_FUNCTION:-}"
 typeset -g ZSH_PROMPT_RIGHT_PREFIX="${ZSH_PROMPT_RIGHT_PREFIX:-}"
 typeset -g ZSH_PROMPT_RIGHT_PREFIX_FUNCTION="${ZSH_PROMPT_RIGHT_PREFIX_FUNCTION:-}"
-typeset -g ZSH_PROMPT_ENABLE_STATUS_STYLING="${ZSH_PROMPT_ENABLE_STATUS_STYLING:-true}"
-typeset -g ZSH_PROMPT_USE_THEME_COLORS="${ZSH_PROMPT_USE_THEME_COLORS:-true}"
+typeset -g ZSH_PROMPT_ENABLE_STATUS_STYLING="${ZSH_PROMPT_ENABLE_STATUS_STYLING:-true}"  # color symbol by exit code / jobs
+typeset -g ZSH_PROMPT_USE_THEME_COLORS="${ZSH_PROMPT_USE_THEME_COLORS:-true}"           # use tw_colors from a theme
 typeset -g ZSH_PROMPT_SYMBOL_JOBS_COLOR="${ZSH_PROMPT_SYMBOL_JOBS_COLOR:-yellow}"
-
-typeset -g ZSH_PROMPT_BREAK_LINE=$'\n'
-typeset -g __ZSH_PROMPT_LAST_STATE=""
-typeset -g __ZSH_PROMPT_HAS_THEME_COLORS=0
-typeset -g ZSH_PROMPT_ASYNC_GIT="${ZSH_PROMPT_ASYNC_GIT:-true}"
-typeset -g __ZSH_PROMPT_ASYNC_ENABLED=0
-typeset -g __ZSH_PROMPT_ASYNC_WORKER="zsh_prompt_worker"
-typeset -gA __ZSH_PROMPT_DATA
-typeset -gi __ZSH_PROMPT_LAST_EXIT_CODE=0
-typeset -gi __ZSH_PROMPT_BG_JOBS_COUNT=0
 typeset -g ZSH_PROMPT_MAGIC_ENTER_PRETTY="${ZSH_PROMPT_MAGIC_ENTER_PRETTY:-true}"
 typeset -gi ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS="${ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS:-1}"
-typeset -gi __ZSH_PROMPT_MAGIC_ENTER_LAST_RUN=0
 
 if (( ! ${+ZSH_PROMPT_MAGIC_ENTER_ACTIONS} )); then
 	typeset -ga ZSH_PROMPT_MAGIC_ENTER_ACTIONS
 	ZSH_PROMPT_MAGIC_ENTER_ACTIONS=( __zsh_prompt_magic_dashboard_action )
 fi
 
-__zsh_prompt_effective_symbol() {
-	if [[ -n "$ZSH_PROMPT_SYMBOL" ]]; then
-		print -r -- "$ZSH_PROMPT_SYMBOL"
-		return 0
-	fi
+# --- internal state -----------------------------------------------------------
+typeset -g ZSH_PROMPT_BREAK_LINE=$'\n'
+typeset -g __ZSH_PROMPT_LAST_STATE=""
+typeset -gi __ZSH_PROMPT_HAS_THEME_COLORS=0
+typeset -gi __ZSH_PROMPT_LAST_EXIT_CODE=0
+typeset -gi __ZSH_PROMPT_BG_JOBS_COUNT=0
+typeset -gi __ZSH_PROMPT_MAGIC_ENTER_LAST_RUN=0
+typeset -g __ZSH_PROMPT_REPO_TOPLEVEL=""   # per-repo cache key
+typeset -g __ZSH_PROMPT_REPO_HIDDEN=""
+typeset -g __ZSH_PROMPT_REPO_NAME=""
+typeset -g PROMPT_GIT_TIP="" PROMPT_GIT_BRANCH="" PROMPT_GIT_STATUS="" PROMPT_GIT_HOME="" PROMPT_GIT_REPO_NAME=""
 
-	if [[ "$ZSH_PROMPT_GLYPH_MODE" == "ascii" ]]; then
-		print -r -- "$ZSH_PROMPT_SYMBOL_ASCII"
-	else
-		print -r -- "$ZSH_PROMPT_SYMBOL_UNICODE"
-	fi
-}
+# WSL never changes during a session; detect once.
+typeset -gi __ZSH_PROMPT_IS_WSL=0
+if [[ -n "$WSL_DISTRO_NAME" || -n "$WSL_INTEROP" ]] ||
+	{ [[ -r /proc/sys/kernel/osrelease ]] && [[ "${$(</proc/sys/kernel/osrelease):l}" == *microsoft* ]]; }; then
+	__ZSH_PROMPT_IS_WSL=1
+fi
 
-__zsh_prompt_effective_arrow() {
-	if [[ -n "$ZSH_PROMPT_ARROW_SYMBOL" ]]; then
-		print -r -- "$ZSH_PROMPT_ARROW_SYMBOL"
-		return 0
-	fi
-
-	if [[ "$ZSH_PROMPT_GLYPH_MODE" == "ascii" ]]; then
-		print -r -- "$ZSH_PROMPT_ARROW_ASCII"
-	else
-		print -r -- "$ZSH_PROMPT_ARROW_UNICODE"
-	fi
-}
+# --- colors -------------------------------------------------------------------
+# Helpers return through $REPLY to avoid a subshell per call.
 
 __zsh_prompt_use_theme_colors() {
-	if [[ "$ZSH_PROMPT_USE_THEME_COLORS" == true ]] && typeset -p tw_colors >/dev/null 2>&1; then
+	if [[ "$ZSH_PROMPT_USE_THEME_COLORS" == true ]] && (( ${+tw_colors} )); then
 		__ZSH_PROMPT_HAS_THEME_COLORS=1
 	else
 		__ZSH_PROMPT_HAS_THEME_COLORS=0
 	fi
 }
 
+# __zsh_prompt_color_name <role> <default> -> REPLY=<color> (theme color wins)
 __zsh_prompt_color_name() {
-	local role="$1"
-	local default_color="$2"
-	local resolved_color="$default_color"
-
-	if (( __ZSH_PROMPT_HAS_THEME_COLORS )) && [[ -n "${tw_colors[$role]}" ]]; then
-		resolved_color="${tw_colors[$role]}"
+	REPLY="$2"
+	if (( __ZSH_PROMPT_HAS_THEME_COLORS )) && [[ -n "${tw_colors[$1]}" ]]; then
+		REPLY="${tw_colors[$1]}"
 	fi
-
-	print -r -- "$resolved_color"
 }
 
+# __zsh_prompt_color <role> <default> -> REPLY="%F{<color>}"
+__zsh_prompt_color() {
+	__zsh_prompt_color_name "$1" "$2"
+	REPLY="%F{$REPLY}"
+}
+
+# Printing variant, kept for external callers.
 __zsh_prompt_color_escape() {
-	local role="$1"
-	local default_color="$2"
-	local color_name
-
-	color_name="$(__zsh_prompt_color_name "$role" "$default_color")"
-	print -r -- "%F{$color_name}"
+	__zsh_prompt_color "$1" "$2"
+	print -r -- "$REPLY"
 }
 
+# --- segments -----------------------------------------------------------------
+
+# __zsh_prompt_prefix <value> <function> <color-role> -> REPLY
 __zsh_prompt_prefix() {
+	local prefix_value="$1" prefix_function="$2" value=""
 	local prefix=""
-	local prefix_value="$1"
-	local prefix_function="$2"
-	local prefix_color="$3"
 
 	if [[ -n "$prefix_value" || -n "$prefix_function" ]]; then
-		prefix="$prefix_color"
+		__zsh_prompt_color "$3" default
+		prefix="$REPLY"
 	fi
 
-	if [[ -n "$prefix_value" ]]; then
-		prefix+="$prefix_value "
-	fi
+	[[ -n "$prefix_value" ]] && prefix+="$prefix_value "
 
-	if [[ -n "$prefix_function" ]] && whence -w "$prefix_function" >/dev/null 2>&1; then
-		local value
+	if [[ -n "$prefix_function" ]] && (( ${+functions[$prefix_function]} )); then
 		value="$($prefix_function 2>/dev/null)"
 		[[ -n "$value" ]] && prefix+="$value "
 	fi
 
-	print -r -- "$prefix"
+	REPLY="$prefix"
 }
 
-__zsh_prompt_left_prefix() {
-	__zsh_prompt_prefix "$ZSH_PROMPT_LEFT_PREFIX" "$ZSH_PROMPT_LEFT_PREFIX_FUNCTION" "$(__zsh_prompt_color_escape left_prompt_prefix default)"
-}
-
-__zsh_prompt_right_prefix() {
-	__zsh_prompt_prefix "$ZSH_PROMPT_RIGHT_PREFIX" "$ZSH_PROMPT_RIGHT_PREFIX_FUNCTION" "$(__zsh_prompt_color_escape right_prompt_prefix default)"
-}
-
-__zsh_prompt_is_wsl() {
-	[[ -n "$WSL_DISTRO_NAME" || -n "$WSL_INTEROP" ]] && return 0
-	[[ -r /proc/sys/kernel/osrelease ]] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && return 0
-	return 1
-}
-
+# Active virtualenv/conda env (and a WSL marker) -> REPLY
 __zsh_prompt_virtual_env() {
-	if [[ -z "$VIRTUAL_ENV_DISABLE_PROMPT" ]]; then
-		local virtual_env=""
-		local env_name=""
-		local env_label=""
+	local env_name=""
+	REPLY=""
+	[[ -z "$VIRTUAL_ENV_DISABLE_PROMPT" ]] || return 0
 
-		if [[ -n "$VIRTUAL_ENV" ]]; then
-			env_name="$(basename "$VIRTUAL_ENV")"
-		elif [[ -n "$CONDA_PROMPT_MODIFIER" ]]; then
-			env_name="$(basename "$CONDA_PROMPT_MODIFIER")"
-			env_name="${env_name#(}"
-			env_name="${env_name%)}"
-		fi
+	if [[ -n "$VIRTUAL_ENV" ]]; then
+		env_name="${VIRTUAL_ENV:t}"
+	elif [[ -n "$CONDA_PROMPT_MODIFIER" ]]; then
+		env_name="${CONDA_PROMPT_MODIFIER:t}"
+		env_name="${${env_name#\(}%\)}"
+	fi
 
-		while [[ "$env_name" == .* ]]; do
-			env_name="${env_name#.}"
-		done
+	while [[ "$env_name" == .* ]]; do
+		env_name="${env_name#.}"
+	done
 
-		if [[ -n "$env_name" ]]; then
-			env_label="$env_name"
-			if __zsh_prompt_is_wsl; then
-				env_label="wsl.${env_name}"
-			fi
-			virtual_env="%K{#131313}%F{yellow}[${env_label}]%f%k "
-			print -r -- "$virtual_env"
-		elif __zsh_prompt_is_wsl; then
-			virtual_env="%K{#131313}%F{yellow}[wsl]%f%k "
-			print -r -- "$virtual_env"
-		fi
+	if [[ -n "$env_name" ]]; then
+		(( __ZSH_PROMPT_IS_WSL )) && env_name="wsl.${env_name}"
+		REPLY="%K{#131313}%F{yellow}[${env_name}]%f%k "
+	elif (( __ZSH_PROMPT_IS_WSL )); then
+		REPLY="%K{#131313}%F{yellow}[wsl]%f%k "
 	fi
 }
 
+# Parent directories abbreviated to one letter (".x" for dotdirs); the current
+# directory itself is shown in RPROMPT. ~/Library/Projects/foo -> ~/L/P  -> REPLY
 __zsh_prompt_compressed_pwd() {
-	local current_path="$PWD"
-	local prefix="/"
+	local current_path="$PWD" prefix="/" part
 	local -a parts
-	local part
-	local compressed_path=""
-	local last_index
+	local -i i
+
+	if [[ "$current_path" == "/" ]]; then
+		REPLY="/"
+		return 0
+	fi
 
 	if [[ "$current_path" == "$HOME" || "$current_path" == "$HOME"/* ]]; then
 		current_path="${current_path#$HOME}"
 		prefix="~"
 	fi
 
-	parts=(${(s:/:)current_path})
-	last_index=${#parts}
+	parts=( ${(s:/:)current_path} )
+	REPLY="$prefix"
+	(( ${#parts} <= 1 )) && return 0
 
-	if [[ "$current_path" == "/" ]]; then
-		print -r -- "/"
-		return 0
-	fi
-
-	if (( last_index <= 1 )); then
-		print -r -- "$prefix"
-		return 0
-	fi
-
-	compressed_path="$prefix"
-
-	for (( i = 1; i < last_index; i++ )); do
+	for (( i = 1; i < ${#parts}; i++ )); do
 		part="${parts[i]}"
-		[[ -z "$part" ]] && continue
-
+		[[ -n "$part" ]] || continue
 		if [[ "$part" == .* ]]; then
-			compressed_path+="/.${part[2,2]}"
+			REPLY+="/.${part[2,2]}"
 		else
-			compressed_path+="/${part[1,1]}"
+			REPLY+="/${part[1,1]}"
 		fi
 	done
-
-	print -r -- "$compressed_path"
 }
 
-__zsh_prompt_git_toplevel() {
-	command git rev-parse --show-toplevel 2>/dev/null
-}
+# --- git ----------------------------------------------------------------------
 
-__zsh_prompt_git_branch() {
-	local branch
-	branch="$(command git symbolic-ref --short -q HEAD 2>/dev/null)"
-	if [[ -n "$branch" ]]; then
-		print -r -- "$branch"
-	else
-		command git rev-parse --short HEAD 2>/dev/null
+# Fill PROMPT_GIT_* for $PWD. Clears them outside a repo or when hidden.
+__zsh_prompt_git_context() {
+	local toplevel remote_url name status_output line ab xy oid="" head=""
+	local -i staged=0 untracked=0 modified=0 renamed=0 deleted=0 unmerged=0 ahead=0 behind=0 stash=0
+	local -i depth_diff=0
+
+	PROMPT_GIT_TIP="" PROMPT_GIT_BRANCH="" PROMPT_GIT_STATUS="" PROMPT_GIT_HOME="" PROMPT_GIT_REPO_NAME=""
+
+	toplevel="$(command git rev-parse --show-toplevel 2>/dev/null)"
+	[[ -n "$toplevel" ]] || return 0
+
+	# Repo name and hide flag only change with the repo, so cache them per toplevel.
+	if [[ "$toplevel" != "$__ZSH_PROMPT_REPO_TOPLEVEL" ]]; then
+		__ZSH_PROMPT_REPO_TOPLEVEL="$toplevel"
+		__ZSH_PROMPT_REPO_HIDDEN="$(command git config --get oh-my-zsh.hide-status 2>/dev/null)"
+		remote_url="$(command git config --get remote.origin.url 2>/dev/null)"
+		name="${${${remote_url%.git}%/}##*/}"
+		__ZSH_PROMPT_REPO_NAME="${name:-${toplevel:t}}"
 	fi
-}
+	[[ "$__ZSH_PROMPT_REPO_HIDDEN" == 1 ]] && return 0
 
-__zsh_prompt_git_remote_repo() {
-	local remote_url
-	local repo_name
-	local git_toplevel
+	PROMPT_GIT_TIP="$toplevel"
+	PROMPT_GIT_REPO_NAME="$__ZSH_PROMPT_REPO_NAME"
 
-	remote_url="$(command git config --get remote.origin.url 2>/dev/null)"
-	if [[ -n "$remote_url" ]]; then
-		repo_name="${remote_url%.git}"
-		repo_name="${repo_name%/}"
-		repo_name="${repo_name##*/}"
-		if [[ -n "$repo_name" ]]; then
-			print -r -- "$repo_name"
-			return 0
-		fi
-	fi
-
-	git_toplevel="$(command git rev-parse --show-toplevel 2>/dev/null)"
-	print -r -- "${git_toplevel:t}"
-}
-
-__zsh_prompt_git_home() {
-	local current_directory="$1"
-	local git_toplevel="$2"
-
-	if [[ -n "$git_toplevel" && "$git_toplevel" != "$current_directory" ]]; then
-		local repo_name
-		local current_nesting
-		local repo_nesting
-		local diff
-
-		repo_name="$(basename "$git_toplevel")"
-		current_nesting="${current_directory//[^\/]}"
-		repo_nesting="${git_toplevel//[^\/]}"
-		diff="$(expr ${#current_nesting} - ${#repo_nesting})"
-
-		if [[ "$diff" -eq 1 ]]; then
-			print -r -- "$repo_name/"
+	# "repo/" one level below the toplevel, "repo/.../" deeper.
+	if [[ "$toplevel" != "$PWD" ]]; then
+		depth_diff=$(( ${#${PWD//[^\/]}} - ${#${toplevel//[^\/]}} ))
+		if (( depth_diff == 1 )); then
+			PROMPT_GIT_HOME="${toplevel:t}/"
 		else
-			print -r -- "$repo_name/.../"
-		fi
-	fi
-}
-
-__zsh_prompt_git_status() {
-	local status_response
-	local status_display=""
-
-	status_response="$(command git status --porcelain -b 2>/dev/null)"
-
-	if grep -q '^## HEAD (no branch)' <<< "$status_response"; then
-		print -r -- "$(__zsh_prompt_color_escape git_rebasing magenta)rebasing"
-		return
-	fi
-
-	if grep -q '^A. ' <<< "$status_response" || grep -q '^M. ' <<< "$status_response" || grep -q '^D. ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_staged green)+"
-	fi
-
-	if grep -q '^?? ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_new blue)?"
-	fi
-
-	if grep -q '^.M ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_modified yellow)!"
-	fi
-
-	if grep -q '^R. ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_renamed cyan)»"
-	fi
-
-	if grep -q '^.D ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_deleted red)—"
-	fi
-
-	if grep -q '^UU ' <<< "$status_response"; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_unmerged cyan)#"
-	fi
-
-	local is_ahead=0
-	local is_behind=0
-	grep -q '^## .*ahead' <<< "$status_response" && is_ahead=1
-	grep -q '^## .*behind' <<< "$status_response" && is_behind=1
-
-	if [[ "$is_ahead" -eq 1 && "$is_behind" -eq 1 ]]; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_diverged blue)~"
-	elif [[ "$is_ahead" -eq 1 ]]; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_ahead blue)|•"
-	elif [[ "$is_behind" -eq 1 ]]; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_behind blue)•|"
-	fi
-
-	local stash_count
-	stash_count="$(command git stash list 2>/dev/null | wc -l)"
-	if [[ "$stash_count" -gt 0 ]]; then
-		status_display+=" $(__zsh_prompt_color_escape git_status_stash yellow)$"
-	fi
-
-	print -r -- "$status_display"
-}
-
-__zsh_prompt_context() {
-	local current_directory="$PWD"
-	local git_toplevel=""
-	local git_branch=""
-	local git_status=""
-	local git_home=""
-	local git_repo_name=""
-	local git_hide_status=""
-
-	git_hide_status="$(command git config --get oh-my-zsh.hide-status 2>/dev/null)"
-	if [[ "$git_hide_status" != "1" ]]; then
-		git_toplevel="$(__zsh_prompt_git_toplevel)"
-		if [[ -n "$git_toplevel" ]]; then
-			git_branch="$(__zsh_prompt_git_branch)"
-			git_status="$(__zsh_prompt_git_status)"
-			git_home="$(__zsh_prompt_git_home "$current_directory" "$git_toplevel")"
-			git_repo_name="$(__zsh_prompt_git_remote_repo)"
+			PROMPT_GIT_HOME="${toplevel:t}/.../"
 		fi
 	fi
 
-	PROMPT_GIT_TIP="$git_toplevel"
-	PROMPT_GIT_BRANCH="$git_branch"
-	PROMPT_GIT_STATUS="$git_status"
-	PROMPT_GIT_HOME="$git_home"
-	PROMPT_GIT_REPO_NAME="$git_repo_name"
-}
+	# One status call yields branch, upstream delta, change kinds and stash count.
+	status_output="$(command git status --porcelain=v2 --branch --show-stash 2>/dev/null)" || return 0
+	for line in "${(@f)status_output}"; do
+		case "$line" in
+			'# branch.oid '*)  oid="${line#'# branch.oid '}" ;;
+			'# branch.head '*) head="${line#'# branch.head '}" ;;
+			'# branch.ab '*)
+				ab="${line#'# branch.ab '}"
+				ahead="${${ab%% *}#+}"
+				behind="${${ab##* }#-}"
+				;;
+			'# stash '*) stash="${line#'# stash '}" ;;
+			'? '*) untracked=1 ;;
+			'u '*) unmerged=1 ;;
+			[12]' '*)
+				xy="${line[3,4]}"
+				[[ "${xy[1]}" == [AMD] ]] && staged=1
+				[[ "${xy[1]}" == R ]] && renamed=1
+				[[ "${xy[2]}" == M ]] && modified=1
+				[[ "${xy[2]}" == D ]] && deleted=1
+				;;
+		esac
+	done
 
-__zsh_prompt_apply_async_context() {
-	PROMPT_GIT_TIP="${__ZSH_PROMPT_DATA[git_toplevel]}"
-	PROMPT_GIT_BRANCH="${__ZSH_PROMPT_DATA[git_branch]}"
-	PROMPT_GIT_STATUS="${__ZSH_PROMPT_DATA[git_status]}"
-	PROMPT_GIT_HOME="${__ZSH_PROMPT_DATA[git_home]}"
-	PROMPT_GIT_REPO_NAME="${__ZSH_PROMPT_DATA[git_repo_name]}"
-}
-
-__zsh_prompt_async_supported() {
-	whence -w async_start_worker >/dev/null 2>&1 && \
-	whence -w async_register_callback >/dev/null 2>&1 && \
-	whence -w async_worker_eval >/dev/null 2>&1 && \
-	whence -w async_job >/dev/null 2>&1 && \
-	whence -w async_flush_jobs >/dev/null 2>&1
-}
-
-__zsh_prompt_async_git_home() {
-	__zsh_prompt_git_home "$1" "$2"
-}
-
-__zsh_prompt_async_git_branch() {
-	__zsh_prompt_git_branch
-}
-
-__zsh_prompt_async_git_status() {
-	__zsh_prompt_git_status
-}
-
-__zsh_prompt_async_git_repo_name() {
-	__zsh_prompt_git_remote_repo
-}
-
-__zsh_prompt_async_start_worker() {
-	(( __ZSH_PROMPT_ASYNC_ENABLED )) || return 0
-
-	async_stop_worker "$__ZSH_PROMPT_ASYNC_WORKER" >/dev/null 2>&1 || true
-	async_start_worker "$__ZSH_PROMPT_ASYNC_WORKER" -n
-	async_register_callback "$__ZSH_PROMPT_ASYNC_WORKER" __zsh_prompt_async_callback
-}
-
-__zsh_prompt_async_callback() {
-	local job_name="$1"
-	local job_code="$2"
-	local job_output="$3"
-
-	if (( job_code == 2 || job_code == 3 || job_code == 130 )); then
-		__zsh_prompt_async_start_worker
-		__zsh_prompt_async_schedule
+	if [[ "$head" == "(detached)" ]]; then
+		PROMPT_GIT_BRANCH="${oid[1,7]}"
+		__zsh_prompt_color git_rebasing magenta
+		PROMPT_GIT_STATUS="${REPLY}rebasing"
 		return 0
 	fi
 
-	(( job_code == 0 )) || return 0
+	PROMPT_GIT_BRANCH="$head"
+	(( staged ))    && { __zsh_prompt_color git_status_staged green;    PROMPT_GIT_STATUS+=" ${REPLY}+"; }
+	(( untracked )) && { __zsh_prompt_color git_status_new blue;        PROMPT_GIT_STATUS+=" ${REPLY}?"; }
+	(( modified ))  && { __zsh_prompt_color git_status_modified yellow; PROMPT_GIT_STATUS+=" ${REPLY}!"; }
+	(( renamed ))   && { __zsh_prompt_color git_status_renamed cyan;    PROMPT_GIT_STATUS+=" ${REPLY}»"; }
+	(( deleted ))   && { __zsh_prompt_color git_status_deleted red;     PROMPT_GIT_STATUS+=" ${REPLY}—"; }
+	(( unmerged ))  && { __zsh_prompt_color git_status_unmerged cyan;   PROMPT_GIT_STATUS+=" ${REPLY}#"; }
 
-	case "$job_name" in
-		zsh_prompt_git_home)
-			__ZSH_PROMPT_DATA[git_home]="$job_output"
-			;;
-		zsh_prompt_git_branch)
-			__ZSH_PROMPT_DATA[git_branch]="$job_output"
-			;;
-		zsh_prompt_git_status)
-			__ZSH_PROMPT_DATA[git_status]="$job_output"
-			;;
-		zsh_prompt_git_repo_name)
-			__ZSH_PROMPT_DATA[git_repo_name]="$job_output"
-			;;
-		*)
-			return 0
-			;;
-	esac
+	if (( ahead && behind )); then
+		__zsh_prompt_color git_status_diverged blue; PROMPT_GIT_STATUS+=" ${REPLY}~"
+	elif (( ahead )); then
+		__zsh_prompt_color git_status_ahead blue;    PROMPT_GIT_STATUS+=" ${REPLY}|•"
+	elif (( behind )); then
+		__zsh_prompt_color git_status_behind blue;   PROMPT_GIT_STATUS+=" ${REPLY}•|"
+	fi
 
-	__zsh_prompt_apply_async_context
-	__ZSH_PROMPT_LAST_STATE=""
-	__zsh_prompt_refresh
+	(( stash )) && { __zsh_prompt_color git_status_stash yellow; PROMPT_GIT_STATUS+=" ${REPLY}\$"; }
+	return 0
 }
 
-__zsh_prompt_async_schedule() {
-	(( __ZSH_PROMPT_ASYNC_ENABLED )) || return 0
-
-	local current_pwd="$PWD"
-	local git_toplevel=""
-	local git_hide_status
-
-	git_hide_status="$(command git config --get oh-my-zsh.hide-status 2>/dev/null)"
-	if [[ "$git_hide_status" == "1" ]]; then
-		__ZSH_PROMPT_DATA[git_toplevel]=""
-		__ZSH_PROMPT_DATA[git_branch]=""
-		__ZSH_PROMPT_DATA[git_status]=""
-		__ZSH_PROMPT_DATA[git_home]=""
-		__ZSH_PROMPT_DATA[git_repo_name]=""
-		__zsh_prompt_apply_async_context
-		return 0
-	fi
-
-	git_toplevel="$(command git rev-parse --show-toplevel 2>/dev/null)"
-
-	if [[ "$current_pwd" != "${__ZSH_PROMPT_DATA[current_pwd]}" ]]; then
-		async_flush_jobs "$__ZSH_PROMPT_ASYNC_WORKER"
-		__ZSH_PROMPT_DATA[git_home]=""
-	fi
-
-	if [[ "$git_toplevel" != "${__ZSH_PROMPT_DATA[git_toplevel]}" ]]; then
-		async_flush_jobs "$__ZSH_PROMPT_ASYNC_WORKER"
-		__ZSH_PROMPT_DATA[git_branch]=""
-		__ZSH_PROMPT_DATA[git_status]=""
-		__ZSH_PROMPT_DATA[git_repo_name]=""
-	fi
-
-	__ZSH_PROMPT_DATA[current_pwd]="$current_pwd"
-	__ZSH_PROMPT_DATA[git_toplevel]="$git_toplevel"
-
-	if [[ -z "$git_toplevel" ]]; then
-		__ZSH_PROMPT_DATA[git_branch]=""
-		__ZSH_PROMPT_DATA[git_status]=""
-		__ZSH_PROMPT_DATA[git_home]=""
-		__ZSH_PROMPT_DATA[git_repo_name]=""
-		__zsh_prompt_apply_async_context
-		return 0
-	fi
-
-	async_worker_eval "$__ZSH_PROMPT_ASYNC_WORKER" builtin cd -q "$current_pwd"
-
-	if [[ "$ZSH_PROMPT_RELATIVE_PATH" == "git" || "$ZSH_PROMPT_RELATIVE_PATH" == "adaptive" ]]; then
-		async_job "$__ZSH_PROMPT_ASYNC_WORKER" zsh_prompt_git_home __zsh_prompt_async_git_home "$current_pwd" "$git_toplevel"
-	fi
-
-	async_job "$__ZSH_PROMPT_ASYNC_WORKER" zsh_prompt_git_branch __zsh_prompt_async_git_branch
-	async_job "$__ZSH_PROMPT_ASYNC_WORKER" zsh_prompt_git_status __zsh_prompt_async_git_status
-	async_job "$__ZSH_PROMPT_ASYNC_WORKER" zsh_prompt_git_repo_name __zsh_prompt_async_git_repo_name
-}
-
-__zsh_prompt_displayed_wd() {
-	# Show only the current directory segment in RPROMPT.
-	local displayed_wd="%1~"
-
-	print -r -- "%F{#efe100}$displayed_wd"
-}
+# --- cursor / magic enter -----------------------------------------------------
 
 __zsh_prompt_fix_cursor() {
-	local cursor="\e[3 q"
-	if [[ "$ZSH_PROMPT_CURSOR" = "block" ]]; then
-		cursor="\e[1 q"
-	elif [[ "$ZSH_PROMPT_CURSOR" = "beam" ]]; then
-		cursor="\e[5 q"
-	fi
-	echo -ne "$cursor"
-}
-
-__zsh_prompt_capture_line_state() {
-	local current_exit_code="$?"
-	local jobs_count
-
-	jobs_count="$(jobs -p 2>/dev/null | wc -l)"
-	jobs_count="${jobs_count//[[:space:]]/}"
-	[[ -n "$jobs_count" ]] || jobs_count=0
-
-	typeset -g __ZSH_PROMPT_LAST_EXIT_CODE="$current_exit_code"
-	typeset -g __ZSH_PROMPT_BG_JOBS_COUNT="$jobs_count"
-}
-
-__zsh_prompt_zle_line_init() {
-	__zsh_prompt_capture_line_state
-
-	if whence -w __zsh_prompt_orig_zle_line_init >/dev/null 2>&1; then
-		zle __zsh_prompt_orig_zle_line_init -- "$@"
-	else
-		zle reset-prompt
-	fi
-}
-
-__zsh_prompt_bind_status_widgets() {
-	case "${widgets[zle-line-init]:-}" in
-		user:__zsh_prompt_zle_line_init)
-			;;
-		user:*)
-			if ! whence -w __zsh_prompt_orig_zle_line_init >/dev/null 2>&1; then
-				zle -N __zsh_prompt_orig_zle_line_init "${widgets[zle-line-init]#user:}"
-			fi
-			zle -N zle-line-init __zsh_prompt_zle_line_init
-			;;
-		*)
-			zle -N zle-line-init __zsh_prompt_zle_line_init
-			;;
+	case "$ZSH_PROMPT_CURSOR" in
+		block) print -n '\e[1 q' ;;
+		beam)  print -n '\e[5 q' ;;
+		*)     print -n '\e[3 q' ;;   # underline
 	esac
-}
-
-__zsh_prompt_separator() {
-	if whence -w _separator >/dev/null 2>&1; then
-		_separator
-		return 0
-	fi
-
-	print -r -- " "
 }
 
 __zsh_prompt_magic_dashboard_action() {
-	if ! whence -w _magic_dashboard >/dev/null 2>&1; then
-		return 0
-	fi
-
+	(( ${+functions[_magic_dashboard]} )) || return 0
 	_magic_dashboard
 }
 
 __zsh_prompt_magic_enter_run_actions() {
-	local action
-	local action_name
+	local action action_name
 
 	for action in "${ZSH_PROMPT_MAGIC_ENTER_ACTIONS[@]}"; do
 		[[ -n "$action" ]] || continue
 		action_name="${action%% *}"
 
+		# A bare name must resolve to a command; strings with args are eval'd as-is.
 		if [[ "$action_name" == "$action" ]] && ! whence -w "$action_name" >/dev/null 2>&1; then
 			continue
 		fi
@@ -566,155 +296,156 @@ __zsh_prompt_magic_enter_run_actions() {
 	done
 }
 
+# ^M widget: empty line -> magic enter actions; otherwise accept-line.
 __zsh_prompt_buffer_empty() {
-	local now="$EPOCHSECONDS"
-
-	if [[ -z "$BUFFER" ]]; then
-		if (( ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS > 0 )); then
-			if (( now - __ZSH_PROMPT_MAGIC_ENTER_LAST_RUN < ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS )); then
-				zle redisplay
-				return 0
-			fi
-		fi
-
-		__ZSH_PROMPT_MAGIC_ENTER_LAST_RUN="$now"
-		__zsh_prompt_magic_enter_run_actions
-		__ZSH_PROMPT_LAST_STATE=""
-		__zsh_prompt_refresh
-	else
+	if [[ -n "$BUFFER" ]]; then
 		zle accept-line
+		return
 	fi
+
+	if (( ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS > 0 )) &&
+		(( EPOCHSECONDS - __ZSH_PROMPT_MAGIC_ENTER_LAST_RUN < ZSH_PROMPT_MAGIC_ENTER_COOLDOWN_SECONDS )); then
+		zle redisplay
+		return 0
+	fi
+
+	__ZSH_PROMPT_MAGIC_ENTER_LAST_RUN="$EPOCHSECONDS"
+	__zsh_prompt_magic_enter_run_actions
+	__ZSH_PROMPT_LAST_STATE=""
+	__zsh_prompt_refresh
+}
+
+# --- render -------------------------------------------------------------------
+
+# precmd: record the finished command's status/jobs, then rebuild.
+# (zsh gives every precmd hook the last command's $?.)
+__zsh_prompt_precmd() {
+	__ZSH_PROMPT_LAST_EXIT_CODE=$?
+	__ZSH_PROMPT_BG_JOBS_COUNT=${#jobstates}
+	__zsh_prompt_refresh
 }
 
 __zsh_prompt_refresh() {
-	local state
-	local displayed_wd
-	local compressed_pwd
-	local virtual_env_prefix
-	local left_prefix
-	local right_prefix
-	local prompt_color
-	local return_code
-	local error_code_color
-	local user_host
-	local prompt_body
-	local git_info
-	local git_branch_info
-	local git_right_info=""
-	local git_dirty_suffix=""
-	local git_connector_color
-	local layout
-	local exit_code
-	local bg_jobs
-	local prompt_symbol
-	local prompt_arrow
+	local state compressed_pwd virtual_env_prefix left_prefix right_prefix
+	local prompt_color return_code user_host prompt_body git_info
+	local git_right_info="" git_dirty_suffix="" git_repo_label
+	local displayed_wd="%F{#efe100}%1~"   # current directory only (RPROMPT)
+	local prompt_symbol prompt_arrow c_dir c_prompt c_arrow c_branch
 
 	__zsh_prompt_use_theme_colors
-	if (( __ZSH_PROMPT_ASYNC_ENABLED )); then
-		__zsh_prompt_apply_async_context
-	else
-		__zsh_prompt_context
-	fi
+	__zsh_prompt_git_context
 
-	state="$PWD|$PROMPT_GIT_TIP|$PROMPT_GIT_BRANCH|$PROMPT_GIT_STATUS|$PROMPT_GIT_REPO_NAME|$ZSH_PROMPT_LAYOUT|$ZSH_PROMPT_RELATIVE_PATH|$VIRTUAL_ENV|$CONDA_PROMPT_MODIFIER|$WSL_DISTRO_NAME|$WSL_INTEROP|$__ZSH_PROMPT_LAST_EXIT_CODE|$__ZSH_PROMPT_BG_JOBS_COUNT|$ZSH_PROMPT_GLYPH_MODE|$ZSH_PROMPT_SYMBOL|$ZSH_PROMPT_ARROW_SYMBOL|$ZSH_PROMPT_SYMBOL_ASCII|$ZSH_PROMPT_SYMBOL_UNICODE|$ZSH_PROMPT_ARROW_ASCII|$ZSH_PROMPT_ARROW_UNICODE"
+	state="$PWD|$PROMPT_GIT_TIP|$PROMPT_GIT_BRANCH|$PROMPT_GIT_STATUS|$PROMPT_GIT_REPO_NAME|$ZSH_PROMPT_LAYOUT|$VIRTUAL_ENV|$CONDA_PROMPT_MODIFIER|$__ZSH_PROMPT_LAST_EXIT_CODE|$__ZSH_PROMPT_BG_JOBS_COUNT|$ZSH_PROMPT_GLYPH_MODE|$ZSH_PROMPT_SYMBOL|$ZSH_PROMPT_ARROW_SYMBOL|$ZSH_PROMPT_SYMBOL_ASCII|$ZSH_PROMPT_SYMBOL_UNICODE|$ZSH_PROMPT_ARROW_ASCII|$ZSH_PROMPT_ARROW_UNICODE|$__ZSH_PROMPT_HAS_THEME_COLORS"
 	[[ "$state" == "$__ZSH_PROMPT_LAST_STATE" ]] && return 0
-	typeset -g __ZSH_PROMPT_LAST_STATE="$state"
+	__ZSH_PROMPT_LAST_STATE="$state"
 
-	displayed_wd="$(__zsh_prompt_displayed_wd)"
-	compressed_pwd="$(__zsh_prompt_compressed_pwd)"
-	virtual_env_prefix="$(__zsh_prompt_virtual_env)"
-	left_prefix="$(__zsh_prompt_left_prefix)"
-	right_prefix="$(__zsh_prompt_right_prefix)"
-	git_info="${PROMPT_GIT_BRANCH}${PROMPT_GIT_STATUS}"
-	git_branch_info="${PROMPT_GIT_BRANCH}"
-	[[ -n "$PROMPT_GIT_STATUS" ]] && git_dirty_suffix=" !"
-	git_connector_color="$(__zsh_prompt_color_escape arrow white)"
-	prompt_symbol="$(__zsh_prompt_effective_symbol)"
-	prompt_arrow="$(__zsh_prompt_effective_arrow)"
-	layout="$ZSH_PROMPT_LAYOUT"
+	__zsh_prompt_compressed_pwd;  compressed_pwd="$REPLY"
+	__zsh_prompt_virtual_env;     virtual_env_prefix="$REPLY"
+	__zsh_prompt_prefix "$ZSH_PROMPT_LEFT_PREFIX" "$ZSH_PROMPT_LEFT_PREFIX_FUNCTION" left_prompt_prefix;    left_prefix="$REPLY"
+	__zsh_prompt_prefix "$ZSH_PROMPT_RIGHT_PREFIX" "$ZSH_PROMPT_RIGHT_PREFIX_FUNCTION" right_prompt_prefix; right_prefix="$REPLY"
 
-	exit_code="$__ZSH_PROMPT_LAST_EXIT_CODE"
-	bg_jobs="$__ZSH_PROMPT_BG_JOBS_COUNT"
-
-	prompt_color="$(__zsh_prompt_color_escape symbol green)"
-	if [[ $(id -u) -eq 0 ]]; then
-		prompt_color="$(__zsh_prompt_color_escape symbol_root red)"
+	if [[ -n "$ZSH_PROMPT_SYMBOL" ]]; then
+		prompt_symbol="$ZSH_PROMPT_SYMBOL"
+	elif [[ "$ZSH_PROMPT_GLYPH_MODE" == ascii ]]; then
+		prompt_symbol="$ZSH_PROMPT_SYMBOL_ASCII"
+	else
+		prompt_symbol="$ZSH_PROMPT_SYMBOL_UNICODE"
 	fi
 
+	if [[ -n "$ZSH_PROMPT_ARROW_SYMBOL" ]]; then
+		prompt_arrow="$ZSH_PROMPT_ARROW_SYMBOL"
+	elif [[ "$ZSH_PROMPT_GLYPH_MODE" == ascii ]]; then
+		prompt_arrow="$ZSH_PROMPT_ARROW_ASCII"
+	else
+		prompt_arrow="$ZSH_PROMPT_ARROW_UNICODE"
+	fi
+
+	git_info="${PROMPT_GIT_BRANCH}${PROMPT_GIT_STATUS}"
+	[[ -n "$PROMPT_GIT_STATUS" ]] && git_dirty_suffix=" !"
+
+	# Symbol color: root > error > background jobs > normal.
+	if (( EUID == 0 )); then
+		__zsh_prompt_color symbol_root red
+	else
+		__zsh_prompt_color symbol green
+	fi
+	prompt_color="$REPLY"
 	if [[ "$ZSH_PROMPT_ENABLE_STATUS_STYLING" == true ]]; then
-		if (( exit_code != 0 )); then
-			prompt_color="$(__zsh_prompt_color_escape symbol_error red)"
-		elif (( bg_jobs > 0 )); then
-			prompt_color="$(__zsh_prompt_color_escape symbol_jobs "$ZSH_PROMPT_SYMBOL_JOBS_COLOR")"
+		if (( __ZSH_PROMPT_LAST_EXIT_CODE != 0 )); then
+			__zsh_prompt_color symbol_error red;  prompt_color="$REPLY"
+		elif (( __ZSH_PROMPT_BG_JOBS_COUNT > 0 )); then
+			__zsh_prompt_color symbol_jobs "$ZSH_PROMPT_SYMBOL_JOBS_COLOR"; prompt_color="$REPLY"
 		fi
 	fi
-	error_code_color="$(__zsh_prompt_color_escape error_code red)"
-	return_code="%(?,,${error_code_color}%? )"
-	if [[ "$ZSH_PROMPT_DISABLE_RETURN_CODE" = true ]]; then
-		return_code=""
+
+	return_code=""
+	if [[ "$ZSH_PROMPT_DISABLE_RETURN_CODE" != true ]]; then
+		__zsh_prompt_color error_code red
+		return_code="%(?,,${REPLY}%? )"
 	fi
+
+	__zsh_prompt_color current_directory magenta; c_dir="$REPLY"
+	__zsh_prompt_color prompt default;            c_prompt="$REPLY"
+	__zsh_prompt_color arrow white;               c_arrow="$REPLY"
+	__zsh_prompt_color git_branch magenta;        c_branch="$REPLY"
 
 	user_host="%K{#131313}%F{yellow} %n@%m%f %k"
-	prompt_body="${virtual_env_prefix}$(__zsh_prompt_color_escape current_directory magenta)${compressed_pwd} ${prompt_color}${return_code}${prompt_symbol} $(__zsh_prompt_color_escape prompt default)"
+	prompt_body="${virtual_env_prefix}${c_dir}${compressed_pwd} ${prompt_color}${return_code}${prompt_symbol} ${c_prompt}"
 
 	if [[ -n "$PROMPT_GIT_BRANCH" ]]; then
-		local git_repo_label
 		git_repo_label="${PROMPT_GIT_REPO_NAME:-repo}"
 		git_repo_label="${git_repo_label:0:20}"
-		git_right_info=" ${git_connector_color}| %F{blue}${git_repo_label}${git_connector_color} ${prompt_arrow} $(__zsh_prompt_color_escape git_branch magenta)${git_branch_info}${git_dirty_suffix}"
+		git_right_info=" ${c_arrow}| %F{blue}${git_repo_label}${c_arrow} ${prompt_arrow} ${c_branch}${PROMPT_GIT_BRANCH}${git_dirty_suffix}"
 	fi
 
-	PROMPT="${left_prefix}${prompt_body}"
-	RPROMPT="${right_prefix}${displayed_wd}${git_right_info}"
+	case "$ZSH_PROMPT_LAYOUT" in
+		half_pure)
+			PROMPT="${ZSH_PROMPT_BREAK_LINE}${c_branch}${git_info}${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}"
+			RPROMPT="${right_prefix}${displayed_wd}"
+			;;
+		pure)
+			PROMPT="${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}${git_right_info}"
+			RPROMPT="${right_prefix}${displayed_wd}"
+			;;
+		pure_verbose)
+			PROMPT="${ZSH_PROMPT_BREAK_LINE}${user_host}${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}${git_right_info}"
+			RPROMPT="${right_prefix}${displayed_wd}"
+			;;
+		multiline)
+			PROMPT="${ZSH_PROMPT_BREAK_LINE}${user_host}${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}"
+			RPROMPT="${right_prefix}${displayed_wd}${git_right_info}"
+			;;
+		*)  # singleline_verbose
+			PROMPT="${user_host} ${left_prefix}${prompt_body}"
+			RPROMPT="${right_prefix}${displayed_wd}${git_right_info}"
+			;;
+	esac
 
-	if [[ "$layout" = "half_pure" ]]; then
-		PROMPT="${ZSH_PROMPT_BREAK_LINE}${__zsh_prompt_color_escape git_branch magenta}${git_info}${ZSH_PROMPT_BREAK_LINE}${PROMPT}"
-		RPROMPT="${right_prefix}${displayed_wd}"
-	elif [[ "$layout" = "pure" ]]; then
-		PROMPT="${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}${git_right_info}"
-		RPROMPT="${right_prefix}${displayed_wd}"
-	elif [[ "$layout" = "pure_verbose" ]]; then
-		PROMPT="${ZSH_PROMPT_BREAK_LINE}${user_host}${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}${git_right_info}"
-		RPROMPT="${right_prefix}${displayed_wd}"
-	elif [[ "$layout" = "singleline_verbose" ]]; then
-		PROMPT="${user_host} ${left_prefix}${prompt_body}"
-		RPROMPT="${right_prefix}${displayed_wd}${git_right_info}"
-	elif [[ "$layout" = "multiline" ]]; then
-		PROMPT="${ZSH_PROMPT_BREAK_LINE}${user_host}${ZSH_PROMPT_BREAK_LINE}${left_prefix}${prompt_body}"
-		RPROMPT="${right_prefix}${displayed_wd}${git_right_info}"
-	fi
-
-	zle -R 2>/dev/null || true
-	zle reset-prompt 2>/dev/null || true
+	zle && zle reset-prompt
+	return 0
 }
 
+# --- setup --------------------------------------------------------------------
+
 __zsh_prompt_setup() {
-	if [[ -o interactive ]]; then
-		__zsh_prompt_capture_line_state
+	[[ -o interactive ]] || return 0
 
-		if whence -w add-zsh-hook >/dev/null 2>&1; then
-			add-zsh-hook -d precmd prompt_grml_precmd 2>/dev/null || true
-		fi
+	# Replace grml's prompt.
+	add-zsh-hook -d precmd prompt_grml_precmd 2>/dev/null
 
-		if [[ "$ZSH_PROMPT_ASYNC_GIT" == true ]] && __zsh_prompt_async_supported; then
-			__ZSH_PROMPT_ASYNC_ENABLED=1
-			__zsh_prompt_async_start_worker
-			add-zsh-hook precmd __zsh_prompt_async_schedule
-			add-zsh-hook chpwd __zsh_prompt_async_schedule
-		fi
+	add-zsh-hook precmd __zsh_prompt_precmd
+	add-zsh-hook chpwd __zsh_prompt_refresh
+	[[ "$ZSH_PROMPT_CURSOR" != terminal ]] && add-zsh-hook precmd __zsh_prompt_fix_cursor
 
-		add-zsh-hook precmd __zsh_prompt_refresh
-		add-zsh-hook chpwd __zsh_prompt_refresh
-		__zsh_prompt_bind_status_widgets
-		if [[ "$ZSH_PROMPT_CURSOR" != "terminal" ]]; then
-			add-zsh-hook precmd __zsh_prompt_fix_cursor
-		fi
-		zle -N buffer-empty __zsh_prompt_buffer_empty
-		bindkey -M main '^M' buffer-empty
-		bindkey -M vicmd '^M' buffer-empty
-		__zsh_prompt_refresh
-		zle_highlight=( default:fg=$(__zsh_prompt_color_name prompt default) )
-	fi
+	zle -N buffer-empty __zsh_prompt_buffer_empty
+	bindkey -M main '^M' buffer-empty
+	bindkey -M vicmd '^M' buffer-empty
+
+	__zsh_prompt_refresh
+	__zsh_prompt_color_name prompt default
+	zle_highlight=( "default:fg=$REPLY" )
 }
 
 __zsh_prompt_setup
+
+# END PROMPT

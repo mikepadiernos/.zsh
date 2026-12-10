@@ -1,24 +1,39 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# THEMES
+#
+# Optional theme layer loaded before configs/.zsh_prompt. A theme may define a
+# `tw_colors` associative array that the prompt uses for its colors.
+# Default: ZSH_THEME=none (the built-in prompt with its own colors).
+#
+# typewritten and minimal are full prompt themes that would replace the built-in
+# prompt (which is itself derived from typewritten), so they are never sourced.
 
-_zsh_themes_source_if_exists() {
-	[[ -f "$1" ]] && source "$1"
-}
+typeset -ga _ZSH_THEMES_BLOCKED=( typewritten minimal )
 
 _zsh_themes_help() {
 	cat <<'EOF'
 zsh_themes [--theme NAME|-t NAME] [--list] [--help]
 
 Loads a zsh theme from the $ZSH_THEMES directory.
-Any file ending in .zsh-theme placed directly in that directory is available.
-The selected theme is loaded before the prompt so prompt scripts can use its colors.
+Any NAME.zsh-theme file placed directly in that directory is available, except
+full prompt themes that conflict with the built-in prompt (typewritten, minimal).
+The selected theme is loaded before the prompt so the prompt can use its colors.
 
 To add a new theme: drop a NAME.zsh-theme file into $ZSH_THEMES, then use --list.
-To set a default: export ZSH_THEME=NAME in .zshrc before sourcing .zsh_themes.
+To set a default: export ZSH_THEME=NAME in .zshrc.
 
 Examples:
+	zsh_themes --list
 	zsh_themes --theme none
 	zsh_themes --help
 EOF
+}
+
+# Print selectable theme names: "none" plus every readable *.zsh-theme file.
+_zsh_themes_available() {
+	local -a names
+	names=( "$ZSH_THEMES"/*.zsh-theme(N-.:t:r) )
+	print -rl -- none ${names:|_ZSH_THEMES_BLOCKED}
 }
 
 zsh_themes() {
@@ -37,7 +52,7 @@ zsh_themes() {
 				theme_name="${arg#*=}"
 				;;
 			--list|-l)
-				printf '%s\n' none
+				_zsh_themes_available
 				return 0
 				;;
 			--help|-h)
@@ -50,30 +65,24 @@ zsh_themes() {
 		esac
 	done
 
-	if [[ -z "$theme_name" ]]; then
+	[[ -n "$theme_name" ]] || return 0
+
+	if [[ "$theme_name" == (none|off|disabled) ]] || (( ${_ZSH_THEMES_BLOCKED[(Ie)$theme_name]} )); then
+		ZSH_THEME="none"
 		return 0
 	fi
 
-	case "$theme_name" in
-		none|off|disabled)
-			ZSH_THEME="none"
-			return 0
-			;;
-		typewritten|minimal)
-			ZSH_THEME="none"
-			return 0
-			;;
-	esac
-
 	local theme_file="$ZSH_THEMES/$theme_name.zsh-theme"
-	if [[ ! -f "$theme_file" ]]; then
+	if [[ ! -r "$theme_file" ]]; then
 		echo "zsh_themes: theme '$theme_name' not found in $ZSH_THEMES"
 		echo "try: zsh_themes --list"
 		return 1
 	fi
 
 	ZSH_THEME="$theme_name"
-	_zsh_themes_source_if_exists "$theme_file"
+	source "$theme_file"
 }
 
 zsh_themes --theme "${ZSH_THEME:-none}"
+
+# END THEMES

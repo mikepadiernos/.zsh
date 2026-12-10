@@ -1,34 +1,19 @@
 # NVIDIA module
 
-This document covers the NVIDIA compatibility alias in [modules/.zsh_nvidia](../../modules/.zsh_nvidia).
-
-## Purpose
-
-The NVIDIA module provides a small compatibility alias for launching Steam with the NVIDIA PRIME rendering configuration. It is a targeted fix for Linux systems that use hybrid graphics and benefit from the NVIDIA offload path.
+This document covers [modules/.zsh_nvidia](../../modules/.zsh_nvidia), which handles NVIDIA PRIME render offload on hybrid-graphics laptops.
 
 ## Main behavior
 
-- defines a `steam` alias that sets the NVIDIA environment variables before launching the program
-- keeps the environment change limited to the invocation itself
+- in desktop sessions (`DISPLAY` or `WAYLAND_DISPLAY` set) **and** when the NVIDIA driver is loaded (`/proc/driver/nvidia/version` exists), exports the offload variables for the whole shell:
+  `__NV_PRIME_RENDER_OFFLOAD=1`, `__GLX_VENDOR_LIBRARY_NAME=nvidia`, `__VK_LAYER_NV_optimus=NVIDIA_only`
+- `nvidia-offload <cmd>` runs a single command on the NVIDIA GPU
+- `steam-nvidia` runs Steam on the NVIDIA GPU; in desktop sessions `steam` is aliased to it
 
-## Idea behind the module
+The driver check reads `/proc` instead of calling `nvidia-smi`, which took ~90 ms per shell and can wake a sleeping discrete GPU.
 
-This is a highly specific hardware workaround. It avoids a broad system change and instead ensures that the app runs in the correct graphics stack when the machine is configured for NVIDIA offload.
-
-## Recommended workflow
+## Usage
 
 ```bash
-source ~/.zshrc
+nvidia-offload glxinfo -B | grep 'OpenGL renderer'
 steam
 ```
-
-Use this when the system is running a hybrid graphics setup that requires offload variables to be set for the app launch.
-
-## Setup
-
-```bash
-source ~/.zshrc
-# no extra setup is required beyond having Steam installed
-```
-
-The module is effectively a convenience alias and does not require broader runtime changes.

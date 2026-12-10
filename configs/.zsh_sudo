@@ -1,0 +1,100 @@
+# shellcheck shell=bash disable=SC1090,SC1091
+# SUDO
+#
+# pass-backed sudo authentication, shared by the sudo() wrapper below and by
+# `tools --update` (configs/.zsh_tools).
+#
+# Entry lookup order (first that exists in $PASSWORD_STORE_DIR wins):
+#   $ZSH_SUDO_PASS_ENTRY, $ZSH_TOOLS_SUDO_PASS_ENTRY, $ZSH_TOOLS_SUDO_PASS_ENTRY_ALT,
+#   local/sudo/<user>, pass/local/sudo/<user>
+# Legacy dotted names (pass.local.sudo.<user>) are translated to paths.
+#
+# The decrypted secret only ever lives in a 0700 temp dir under $XDG_RUNTIME_DIR
+# (tmpfs) and is removed when the command finishes, even on Ctrl-C.
+
+# Print the pass entry to use for sudo, or return 1 when none exists.
+# Only checks for files on disk, so no gpg decryption happens here.
+_zsh_sudo_pass_entry() {
+	local store="${PASSWORD_STORE_DIR:-$HOME/.password-store}"
+	local user="${ZSH_RUNTIME_USER:-${USER:-$(id -un 2>/dev/null)}}"
+	local entry candidate
+
+	for entry in \
+		"${ZSH_SUDO_PASS_ENTRY:-}" \
+		"${ZSH_TOOLS_SUDO_PASS_ENTRY:-}" \
+		"${ZSH_TOOLS_SUDO_PASS_ENTRY_ALT:-}" \
+		"local/sudo/${user}" \
+		"pass/local/sudo/${user}"; do
+		[[ -n "$entry" ]] || continue
+		for candidate in "$entry" "${${entry//.//}#pass/}"; do
+			if [[ -f "$store/$candidate.gpg" ]]; then
+				print -r -- "$candidate"
+				return 0
+			fi
+		done
+	done
+
+	return 1
+}
+
+# Print the first line (the password) of the sudo pass entry.
+_zsh_sudo_pass_secret() {
+	local entry
+	whence -p pass >/dev/null || return 1
+	entry="$(_zsh_sudo_pass_entry)" || return 1
+	command pass show "$entry" 2>/dev/null | head -n1
+}
+
+# Create a private SUDO_ASKPASS helper for <secret>. Prints the helper directory;
+# the askpass program is "<dir>/askpass". Remove the directory when done.
+_zsh_sudo_make_askpass() {
+	local secret="$1"
+	local helper_dir secret_file
+
+	[[ -n "$secret" ]] || return 1
+	helper_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/zsh-askpass.XXXXXX")" || return 1
+	secret_file="$helper_dir/secret"
+
+	( umask 077
+	  print -r -- "$secret" >| "$secret_file"
+	  printf '#!/bin/sh\nexec cat %s\n' "${(qq)secret_file}" >| "$helper_dir/askpass" )
+	chmod 700 "$helper_dir/askpass"
+
+	print -r -- "$helper_dir"
+}
+
+# sudo wrapper: answer the password prompt from pass when possible.
+# Falls through to plain sudo when credentials are cached, when the caller already
+# chose an auth mode (-S/-A/-n), or when no pass entry is available.
+sudo() {
+	local arg secret helper_dir
+
+	for arg in "$@"; do
+		case "$arg" in
+			-S|--stdin|-A|--askpass|-n|--non-interactive)
+				command sudo "$@"
+				return
+				;;
+		esac
+	done
+
+	if command sudo -n true 2>/dev/null; then
+		command sudo "$@"
+		return
+	fi
+
+	secret="$(_zsh_sudo_pass_secret)"
+	helper_dir="$(_zsh_sudo_make_askpass "$secret")" || {
+		command sudo "$@"
+		return
+	}
+	secret=""
+
+	{
+		SUDO_ASKPASS="$helper_dir/askpass" command sudo -A "$@"
+	} always {
+		rm -rf -- "$helper_dir"
+	}
+}
+
+# END SUDO

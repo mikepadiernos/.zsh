@@ -1,4 +1,12 @@
 # GIT
+#
+# - links ~/.gitconfig{,-personal,-work} from ~/.files/.gitenv/<profile>/
+# - drops stale VS Code askpass env so git credential helpers work
+# - sets merge.tool once if unset (nvimdiff > vimdiff > meld > kdiff3)
+# - sets per-repo user.name/email on cd (work vs personal; ZSH_GIT_* overrides)
+# - git-pass-save: store a GitHub PAT for the current remote in pass
+# - git-env-sync: re-run the above for tools launched outside zsh hooks
+# Set GIT_SETUP_VERBOSE=1 for setup hints.
 
 # --- gitenv symlinks ----------------------------------------------------------
 
@@ -10,7 +18,7 @@ _zsh_git_symlink() {
 
 	if [[ -L "$dest" ]]; then
 		# Repoint stale links (e.g. left over from another profile/home).
-		[[ "$(readlink "$dest")" == "$src" ]] && return 0
+		[[ "${dest:P}" == "${src:P}" ]] && return 0
 		rm -f "$dest"
 	elif [[ -e "$dest" ]]; then
 		mv "$dest" "${dest}.bak"
@@ -59,8 +67,9 @@ _zsh_git_disable_broken_vscode_askpass() {
 	fi
 }
 
+# Setup hints only; skipped entirely unless GIT_SETUP_VERBOSE is set.
 _zsh_git_setup_pass_entries() {
-	# Initialize pass entries if needed
+	[[ -n "$GIT_SETUP_VERBOSE" ]] || return 0
 	if command -v pass >/dev/null 2>&1; then
 		local ghp_rewrite
 		ghp_rewrite="$(git config --global --get-all 'url.https://github.com/.insteadof' 2>/dev/null)"
@@ -78,7 +87,7 @@ _zsh_git_setup_pass_entries() {
 		fi
 
 		# Ensure gpg key passphrase entry exists (optional)
-		if ! pass show gpg/key-passphrase >/dev/null 2>&1; then
+		if [[ ! -f "${PASSWORD_STORE_DIR:-$HOME/.password-store}/gpg/key-passphrase.gpg" ]]; then
 			if [[ -n "$GIT_SETUP_VERBOSE" ]]; then
 				echo "zsh_git: gpg/key-passphrase not in pass — create it:"
 				echo "  pass insert gpg/key-passphrase"

@@ -15,8 +15,7 @@ The history setup controls zsh session history persistence and search behavior. 
 
 The file configures:
 
-- `HIST_STAMPS="yyyy.mm.dd"` to timestamp commands
-- `HISTFILE="$HOME/.temp/zsh/zsh_history"` as the runtime history path
+- `HISTFILE="$HOME/.temp/zsh/zsh_history"` as the runtime history path (always — with or without Atuin)
 - `HISTSIZE=5000000` and `SAVEHIST=$HISTSIZE`
 - `EXTENDED_HISTORY` to record start time and elapsed time
 - `HIST_EXPIRE_DUPS_FIRST`
@@ -36,11 +35,12 @@ It also binds:
 
 On shell startup, the history config does the following:
 
-1. checks whether Atuin history integration is active
-2. if not, configures the local temp history path and history settings
-3. ensures the temp directory exists
-4. enables deduplication and sharing options
-5. installs the reverse-search bindings for terminal recall
+1. sets the history file and size
+2. ensures the temp directory exists
+3. enables deduplication and sharing options
+4. installs fallback reverse-search bindings
+
+When Atuin is installed it keeps its own database in addition to the zsh history file, and its shell init (run later by the bootstrap) takes over `Ctrl+R` and the Up arrow. `fzf` also binds `Ctrl+R`; Atuin loads after fzf, so Atuin wins.
 
 ## Typical usage
 

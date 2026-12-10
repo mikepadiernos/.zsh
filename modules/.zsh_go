@@ -1,10 +1,10 @@
 # GO
+#
+# GOPATH defaults to ~/.go (set in .zshrc). GOBIN joins PATH whenever it exists,
+# so installed Go binaries keep working even if the go toolchain is absent.
 
-if command -v go >/dev/null 2>&1; then
-	export GOPATH="${GOPATH:-$HOME/.go}"
-	export GOBIN="${GOBIN:-$GOPATH/bin}"
-
-	[[ -d "$GOBIN" ]] && export PATH="$PATH:$GOBIN"
-fi
+export GOPATH="${GOPATH:-$HOME/.go}"
+export GOBIN="${GOBIN:-$GOPATH/bin}"
+[[ -d "$GOBIN" ]] && path+=("$GOBIN")
 
 # END GO

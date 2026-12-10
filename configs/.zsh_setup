@@ -1,4 +1,5 @@
-# SETUP
+# SETUP — `zsh_setup`: fresh-machine bootstrap (repos, .venv, mise tooling,
+# plugins, ~/.files symlinks). See `zsh_setup --help`.
 
 _zsh_setup_venv() {
 	local python_cmd
@@ -39,9 +40,18 @@ _zsh_setup_pull_repos() {
 
 	(
 		cd "$target_dir" || return 1
-		grep . "${repos_file:t}" | while read -r line; do
+		local line repo_dir
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			line="${line%%\#*}"
+			line="${line//[[:space:]]/}"
+			[[ -n "$line" ]] || continue
+			repo_dir="${${line:t}%.git}"
+			if [[ -d "$repo_dir/.git" ]]; then
+				echo "zsh_setup: already cloned: $repo_dir"
+				continue
+			fi
 			git clone "$line"
-		done
+		done < "${repos_file:t}"
 	)
 }
 

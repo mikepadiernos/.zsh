@@ -1,7 +1,12 @@
-#!/bin/zsh
+# KEYBINDINGS
+#
+# Explicit Home/End/Delete escape sequences for terminals whose terminfo doesn't
+# match what grml binds. History search keys live in .zsh_history; Ctrl-R is
+# taken over by fzf/Atuin, Enter by the prompt's magic-enter widget, and
+# Ctrl-V by the WSL paste widget (WSL only).
 
 bindkey "^[[H"   beginning-of-line
 bindkey "^[[F"   end-of-line
 bindkey "^[[3~"  delete-char
 
-# bindkey '^I' fzf_completion
+# END KEYBINDINGS
