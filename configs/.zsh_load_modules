@@ -1,8 +1,11 @@
 # shellcheck shell=bash disable=SC1090,SC1091
+# Per-tool modules, in load order. Every module must be a quiet no-op when its
+# tool is missing.
 
 zsh_module_files=(
 	"${ZSH_MODULES}/.zsh_wsl"
-	"${ZSH_MODULES}/.zsh_homebrew"
+	"${ZSH_MODULES}/.zsh_homebrew"      # brew shellenv; before anything that needs brew tools
+	"${ZSH_MODULES}/.zsh_go"
 	"${ZSH_MODULES}/.zsh_gpg"
 	"${ZSH_MODULES}/.zsh_drush"
 	"${ZSH_MODULES}/.zsh_composer"
@@ -15,10 +18,13 @@ zsh_module_files=(
 	"${ZSH_MODULES}/.zsh_nextcloud"
 	"${ZSH_MODULES}/.zsh_nocsd"
 	"${ZSH_MODULES}/.zsh_nvidia"
+	"${ZSH_MODULES}/.zsh_openaudible"
+	"${ZSH_MODULES}/.zsh_atuin"         # defines zsh_atuin_init_shell (run by bootstrap)
 	# mise must activate last so its PATH entries take precedence over brew/system tools
 	"${ZSH_MODULES}/.zsh_mise"
 )
-	
+
 for zsh_module_file in "${zsh_module_files[@]}"; do
 	source_if_exists "$zsh_module_file"
 done
+unset zsh_module_file zsh_module_files
