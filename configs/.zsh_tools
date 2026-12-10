@@ -1901,7 +1901,7 @@ print("ok\t" + pick[0] + "\t" + (pick[2] or (c.findtext("version") or "").strip(
 				rm -f "$patched_metadata"
 			fi
 		fi
-		local patched_dir
+		local patched_dir=""
 		patched_dir="$(python - "$payload_path" "$tmp_dir/extract-$processed_count" <<'PY'
 import json, os, sys, tarfile, zipfile
 src, out = sys.argv[1], sys.argv[2]
@@ -1956,13 +1956,21 @@ PY
 )"
 		[[ -n "$patched_dir" && -d "$patched_dir" ]] && upgrade_source="$patched_dir"
 
-		local upgrade_output
+		# Locals in this loop must be assigned when declared: a bare `local name` on
+		# an existing variable makes zsh print "name=value" on every iteration.
+		local upgrade_output=""
+		local -a upgrade_lines=()
 		if ! upgrade_output="$(kpackagetool6 --type Plasma/Applet --upgrade "$upgrade_source" 2>&1)"; then
-			echo "plasmoids: upgrade failed for $package_name: ${${(f)upgrade_output}[-1]}"
+			# kpackagetool6 also warns about *other* installed applets that lack
+			# KPackageStructure ("... does not match requested format"); hide that noise.
+			upgrade_lines=( ${(f)upgrade_output} )
+			upgrade_lines=( ${upgrade_lines:#*does not match requested format*} )
+			echo "plasmoids: upgrade failed for $package_name: ${upgrade_lines[-1]:-unknown error}"
 			failed_count=$((failed_count + 1))
 			continue
 		fi
 
+		echo "plasmoids: updated $package_name ${installed_version:-?} -> ${remote_version:-?}"
 		updated_count=$((updated_count + 1))
 	done < "$registry_dump"
 
