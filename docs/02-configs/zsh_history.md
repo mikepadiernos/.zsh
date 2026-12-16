@@ -4,7 +4,8 @@ This document covers the behavior defined in `.zsh/configs/.zsh_history`.
 
 ## Purpose
 
-The history setup controls zsh session history persistence and search behavior. It is responsible for:
+The history setup controls zsh session history persistence and search behavior.
+It is responsible for:
 
 - storing history into a stable history file
 - keeping history size high enough for daily workflow
@@ -15,7 +16,8 @@ The history setup controls zsh session history persistence and search behavior. 
 
 The file configures:
 
-- `HISTFILE="$HOME/.temp/zsh/zsh_history"` as the runtime history path (always — with or without Atuin)
+- `HISTFILE="$HOME/.temp/zsh/zsh_history"` as the runtime history path (fallback
+  only — disabled when Atuin is active, see below)
 - `HISTSIZE=5000000` and `SAVEHIST=$HISTSIZE`
 - `EXTENDED_HISTORY` to record start time and elapsed time
 - `HIST_EXPIRE_DUPS_FIRST`
@@ -31,6 +33,21 @@ It also binds:
 - `Ctrl+R` → `history-incremental-search-backward`
 - `Ctrl+S` → `history-incremental-search-forward`
 
+## When Atuin is available
+
+These settings are the fallback. If Atuin is installed and its hooks load,
+`zsh_atuin_init_shell` (end of `.zsh_bootstrap`) hands history over to Atuin:
+
+- saves the path in `ZSH_HISTFILE_PATH` (still used as the default for
+  `--import-history`)
+- unsets `HISTFILE` and sets `SAVEHIST=0`, so zsh neither loads nor writes the
+  file
+- turns off `SHARE_HISTORY` / `INC_APPEND_HISTORY`
+- keeps `HISTSIZE`, so `!!`, `fc` and in-session recall still work
+
+Set `ZSH_ATUIN_KEEP_HISTFILE=1` (e.g. in `.zshenv`) to keep writing the zsh file
+alongside Atuin.
+
 ## How it works
 
 On shell startup, the history config does the following:
@@ -40,7 +57,9 @@ On shell startup, the history config does the following:
 3. enables deduplication and sharing options
 4. installs fallback reverse-search bindings
 
-When Atuin is installed it keeps its own database in addition to the zsh history file, and its shell init (run later by the bootstrap) takes over `Ctrl+R` and the Up arrow. `fzf` also binds `Ctrl+R`; Atuin loads after fzf, so Atuin wins.
+When Atuin is installed it keeps its own database in addition to the zsh history
+file, and its shell init (run later by the bootstrap) takes over `Ctrl+R` and
+the Up arrow. `fzf` also binds `Ctrl+R`; Atuin loads after fzf, so Atuin wins.
 
 ## Typical usage
 
@@ -93,7 +112,8 @@ source ~/.zshrc
 history | tail -n 20
 ```
 
-This confirms that the session has history enabled and that the runtime is using the expected file and retention behavior.
+This confirms that the session has history enabled and that the runtime is using
+the expected file and retention behavior.
 
 ## Troubleshooting
 
@@ -106,4 +126,6 @@ If history is missing or stale:
 
 ## Description
 
-History is a quiet but important part of the shell runtime. It preserves command continuity across sessions and gives the shell a helpful, low-friction way to recover previous work without adding complexity or startup noise.
+History is a quiet but important part of the shell runtime. It preserves command
+continuity across sessions and gives the shell a helpful, low-friction way to
+recover previous work without adding complexity or startup noise.

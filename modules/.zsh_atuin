@@ -12,19 +12,35 @@ zsh_atuin_is_available() {
 }
 
 # History file to import into Atuin: the shell's $HISTFILE (see configs/.zsh_history).
+# Once Atuin is active HISTFILE is unset, so fall back to the path saved below.
 zsh_atuin_default_history_file() {
-	print -r -- "${HISTFILE:-$HOME/.temp/zsh/zsh_history}"
+	print -r -- "${HISTFILE:-${ZSH_HISTFILE_PATH:-$HOME/.temp/zsh/zsh_history}}"
+}
+
+# With Atuin recording history, stop zsh from loading/writing its own history
+# file. In-memory history (HISTSIZE) stays, so !!, fc and per-session recall
+# still work. Set ZSH_ATUIN_KEEP_HISTFILE=1 to keep the zsh file as well.
+zsh_atuin_disable_histfile() {
+	zsh_startup_is_truthy "${ZSH_ATUIN_KEEP_HISTFILE:-false}" 2>/dev/null && return 0
+
+	typeset -g ZSH_HISTFILE_PATH="${ZSH_HISTFILE_PATH:-$HISTFILE}"
+	SAVEHIST=0
+	unsetopt SHARE_HISTORY INC_APPEND_HISTORY INC_APPEND_HISTORY_TIME
+	unset HISTFILE
 }
 
 zsh_atuin_init_shell() {
 	zsh_atuin_is_available || return 0
 
 	if (( ${+functions[source_cached_init]} )); then
-		source_cached_init atuin init zsh
-		return $?
+		source_cached_init atuin init zsh || return $?
+	else
+		eval "$(command atuin init zsh)" || return $?
 	fi
 
-	eval "$(command atuin init zsh)"
+	# Only hand history over once Atuin's hooks are actually installed.
+	(( ${+functions[_atuin_preexec]} )) && zsh_atuin_disable_histfile
+	return 0
 }
 
 zsh_atuin_setup_usage() {
